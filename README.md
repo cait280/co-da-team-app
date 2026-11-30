@@ -1,2 +1,3 @@
-# co-da-team-app
-CO-DA Team App
+# CO-DA Team App
+
+Published copy of the CO-DA Team App. Nothing is edited here.

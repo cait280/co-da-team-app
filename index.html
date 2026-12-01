@@ -374,8 +374,9 @@ function openTool(id) {
   show('s-project');
 }
 var adminUsers = [], pinTarget = null;
+var adminUnlock = false;
 function adminStatus(u) {
-  if (!u.active) return 'Disabled';
+  if (!u.active) return u.locked ? 'Disabled, locked' : 'Disabled';
   if (!u.has_pin) return 'No PIN yet';
   if (u.locked) return 'Locked';
   return 'Active';
@@ -388,11 +389,13 @@ function renderAdmin() {
       + '<button class="ghost" id="au' + i + '-pin">Set PIN</button>'
       + '<button class="ghost" id="au' + i + '-act">'
       + (u.active ? 'Disable access' : 'Enable access') + '</button>'
+      + (adminUnlock === true && u.locked ? '<button class="ghost" id="au' + i + '-unl">Unlock</button>' : '')
       + '</div></li>';
   }).join('');
   adminUsers.forEach(function (u, i) {
     $('au' + i + '-pin').onclick = function () { openSetPin(u); };
     $('au' + i + '-act').onclick = function () { setActive(u); };
+    if (adminUnlock === true && u.locked) $('au' + i + '-unl').onclick = function () { unlockUser(u); };
   });
 }
 function adminCall(op, body, onOk) {
@@ -400,7 +403,7 @@ function adminCall(op, body, onOk) {
   payload.op = op;
   return api('admin.' + op, payload).then(function (r) {
     if (!r || r.error) return adminFailed(r || {});
-    if (r.users) { adminUsers = r.users; renderAdmin(); }
+    if (r.users) { adminUnlock = r.unlock === true; adminUsers = r.users; renderAdmin(); }
     if (onOk) onOk(r);
   }).catch(function () { say('admin-msg', "I couldn't reach the system. Try again.", 'bad'); });
 }
@@ -409,6 +412,8 @@ function adminFailed(r) {
   say('admin-msg',
     e === 'forbidden' ? "You don't have access to this."
     : e === 'self' ? "You can't disable your own access."
+    : e === 'self_unlock' ? 'Another admin has to unlock you.'
+    : e === 'pin_taken' ? "That PIN can't be used. Try a different one."
     : e === 'duplicate' ? 'That Slack ID is already in the list — ' + String(r.target || '') + ' has it.'
     : e === 'bad slack id' ? "That doesn't look like a Slack ID. It should start with a U, like U0123ABCDE."
     : "I couldn't do that one. Try again.", 'bad');
@@ -419,7 +424,18 @@ function openAdmin() {
   $('admin-add-form').hidden = true;
   band('Admin');
   show('s-admin');
-  adminCall('list', {});
+  adminCall('list', {}, function (r) {
+    var locked = (r.users || []).filter(function (u) { return u.locked; })
+      .map(function (u) { return String(u.name || ''); });
+    if (r.unlock === true && locked.length) {
+      say('admin-msg', 'Locked right now: ' + locked.join(', ') + '. Unlock them if it was their own typing; set a new PIN if they forgot it or someone else had the phone.');
+    }
+  });
+}
+function unlockUser(u) {
+  adminCall('unlock', { slack_user: u.slack_user }, function () {
+    say('admin-msg', u.name + "'s sign-in is unlocked.");
+  });
 }
 function openSetPin(u) {
   pinTarget = u;
@@ -443,10 +459,11 @@ once('admin-pin-go', function (free) {
   if (a !== b) { say('admin-msg', "Those two PINs don't match. Try again.", 'bad'); free(); return; }
   var who = pinTarget || {};
   adminCall('setPin', { slack_user: who.slack_user, pin_h1: sha256(PIN_SALT + ':' + a) },
-    function () {
+    function (r) {
       $('admin-pin-form').hidden = true;
       $('admin-pin1').value = ''; $('admin-pin2').value = '';
       say('admin-msg', "I've set " + String(who.name || '') + "'s PIN.");
+      if (r && r.unlocked === true) say('admin-msg', "I've set " + String(who.name || '') + "'s PIN and unlocked their sign-in.");
     }).then(free, free);
 });
 $('admin-pin-cancel').onclick = function () {
@@ -644,10 +661,25 @@ function sha256(ascii) {
   return H.map((x) => ('00000000' + (x >>> 0).toString(16)).slice(-8)).join('');
 }
 
+var PHONE_KEY = 'codaPhone';
+function phoneKey() {
+  try {
+    var k = String(localStorage.getItem(PHONE_KEY) || '');
+    if (!/^[0-9a-f]{64}$/.test(k)) {
+      var b = new Uint8Array(32);
+      crypto.getRandomValues(b);
+      k = Array.prototype.map.call(b, function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+      localStorage.setItem(PHONE_KEY, k);
+    }
+    return localStorage.getItem(PHONE_KEY) === k ? k : '';
+  } catch (e) { return ''; }
+}
+
 function api(action, body) {
   var payload = body || {};
   payload.action = action;
   payload.token = state.token;
+  if (action === 'login') { var dv = phoneKey(); if (dv) payload.device = dv; }
   return fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload) })
     .then(function (r) { return r.json().catch(function () { return { error: 'unreadable' }; }); })
@@ -681,6 +713,8 @@ once('pin-go', function (free) {
   say('pin-msg', '');
   api('login', { pin_h1: sha256(PIN_SALT + ':' + pin) }).then(function (r) {
     free();
+    if (r.error === 'unavailable') { say('pin-msg', "I couldn't reach the system. Try again.", 'bad'); return; }
+    if (r.person_locked) { say('pin-msg', "I've locked your sign-in after too many wrong PINs. Ask an admin to unlock it.", 'bad'); return; }
     if (r.locked) { say('pin-msg', 'Too many tries — locked for 10 minutes. Try again after that.', 'bad'); return; }
     if (!r.ok) { say('pin-msg', "That PIN isn't recognized. Try again.", 'bad'); $('pin').value = ''; return; }
     state.token = r.token; state.name = r.name; state.role = r.role || 'operator';

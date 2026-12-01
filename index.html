@@ -162,6 +162,12 @@ button.tool[disabled] .name,button.tool[disabled] .desc{opacity:.45}
       </div>
       <label for="proj" id="proj-label">Project number</label>
       <input id="proj" type="text" autocomplete="off" placeholder="Project number">
+      <label id="dest-hdr" hidden>Where does the stock go?</label>
+      <div class="seg" id="dest-seg" hidden>
+        <button id="dest-site">Job site</button>
+        <button id="dest-lab" class="ghost">CO-DA Lab</button>
+      </div>
+      <p class="hint" id="dest-lab-line" hidden>This adds the part to the project and puts it in the CO-DA Lab. For gear already on the project, use Equipment Check Out instead.</p>
       <button id="proj-go">Continue</button>
     </div>
     <div id="proj-msg"></div>
@@ -284,6 +290,11 @@ button.tool[disabled] .name,button.tool[disabled] .desc{opacity:.45}
     <ul id="result"></ul>
     <div id="result-msg"></div>
     <div id="todo-msg"></div>
+    <div id="undo-ask" hidden>
+      <div class="msg" id="undo-q"></div>
+      <div class="row2"><button id="undo-yes" class="danger">Yes, undo</button>
+        <button id="undo-no" class="ghost">Keep it</button></div>
+    </div>
     <button id="again">New batch</button>
     <button id="undo" class="danger">Undo this batch</button>
     <button id="result-home" class="ghost" style="display:none">Home</button>
@@ -315,7 +326,8 @@ var TOOLS = [
 ];
 
 var state = { tool: 'ap', token: null, name: null, role: '', project: null, lines: [], batch: null,
-  room: null, undoUntil: 0, busy: false, kind: 'project' };
+  room: null, undoUntil: 0, busy: false, kind: 'project',
+  dest: 'staging', features: {} };
 
 var scanGen = 0;
 var tallyGen = 0;
@@ -372,6 +384,7 @@ function openTool(id) {
   state.batch = null;
   $('proj').value = '';
   say('proj-msg', '');
+  setDest('staging');
   band(PORTAL.segment);
   show('s-project');
 }
@@ -585,6 +598,7 @@ function goHome() {
   $('scan-hint').style.display = '';
   $('undo').style.display = 'none';
   $('result-home').style.display = 'none';
+  setDest('staging');
   render();
   band();
   home();
@@ -599,6 +613,7 @@ function retireBatch() {
   $('back').disabled = false;
   $('undo').disabled = false;
   $('ec-again').disabled = false;
+  $('undo-ask').hidden = true;
   $('ec-undo').disabled = false;
   $('ec-undo-ask').hidden = true;
 }
@@ -720,6 +735,7 @@ once('pin-go', function (free) {
     if (r.locked) { say('pin-msg', 'Too many tries — locked for 10 minutes. Try again after that.', 'bad'); return; }
     if (!r.ok) { say('pin-msg', "That PIN isn't recognized. Try again.", 'bad'); $('pin').value = ''; return; }
     state.token = r.token; state.name = r.name; state.role = r.role || 'operator';
+    state.features = r.features || {};
     $('pin').value = '';
     renderTools();
     band();
@@ -752,6 +768,22 @@ function setKind(kind, remember) {
   $('proj').placeholder = word;
   if (remember) { try { localStorage.setItem(KIND_KEY, state.kind); } catch (e) {} }
 }
+function setDest(d) {
+  state.dest = d === 'lab' ? 'lab' : 'staging';
+  var on = !!(state.features && state.features.destination);
+  if (!on) state.dest = 'staging';
+  var lab = state.dest === 'lab';
+  $('dest-hdr').hidden = !on;
+  $('dest-seg').hidden = !on;
+  $('dest-site').className = lab ? 'ghost' : '';
+  $('dest-lab').className = lab ? '' : 'ghost';
+  $('dest-lab-line').hidden = !(on && lab);
+}
+var DEST_MISMATCH = 'Something changed while you were working. Go Home and start this batch again.';
+function toLab() { return state.dest === 'lab' ? ' — to the CO-DA Lab' : ''; }
+function scanHdr() {
+  return 'Scan — ' + plabel() + ', ' + String((state.project || {}).client || '') + toLab();
+}
 function rememberedKind() {
   try { return localStorage.getItem(KIND_KEY) === 'ticket' ? 'ticket' : 'project'; }
   catch (e) { return 'project'; }
@@ -765,7 +797,9 @@ function lookUp(kind) {
     var num = $('proj').value.trim();
     if (!num) { free(); return; }
     say('proj-msg', '');
-    api('project', { number: num, kind: kind }).then(function (r) {
+    var ask = { number: num, kind: kind };
+    if (state.features && state.features.destination) ask.destination = state.dest;
+    api('project', ask).then(function (r) {
       free();
       if (r.notFound) {
         say('proj-msg', kind === 'ticket'
@@ -784,11 +818,15 @@ function lookUp(kind) {
           : 'P-' + r.number + "'s current version is locked. Check with PM before scanning.", 'bad');
         return;
       }
+      var lab = state.dest === 'lab';
+      state.features = r.features || {};
+      if (lab && !state.features.destination) { setDest('staging'); say('proj-msg', DEST_MISMATCH, 'bad'); return; }
       state.project = r;
       state.lines = [];
       render();
       band(PORTAL.segment);
       $('scan-hdr').textContent = 'Scan — ' + plabel() + ', ' + r.client;
+      $('scan-hdr').textContent += toLab();
       show('s-scan');
       startCamera();
     }).catch(function () { free(); say('proj-msg', "I couldn't reach the system. Try again.", 'bad'); });
@@ -797,6 +835,8 @@ function lookUp(kind) {
 var goProject = lookUp('project');
 var goTicket = lookUp('ticket');
 $('kind-ticket').onclick = function () { setKind('ticket', true); };
+$('dest-site').onclick = function () { setDest('staging'); };
+$('dest-lab').onclick = function () { setDest('lab'); };
 $('kind-project').onclick = function () { setKind('project', true); };
 $('proj').oninput = function () {
   var k = kindOf($('proj').value);
@@ -1049,6 +1089,7 @@ function batchBody() {
     project_number: p.number,
     project_client: p.client,
     project_name: p.name,
+    destination: (state.features && state.features.destination) ? state.dest : undefined,
     lines: state.lines.filter(function (r) { return r.company_product_id; })
       .map(function (r) { return { code: r.code, qty: r.qty, company_product_id: r.company_product_id }; }),
   };
@@ -1059,7 +1100,7 @@ $('scan-done').onclick = function () {
   if (!body.lines.length) return;
   stopCamera();
   $('review-hdr').textContent = 'Review — ' + plabel() + ', '
-    + String((state.project || {}).client || '');
+    + String((state.project || {}).client || '') + toLab();
   say('review-msg', '');
   $('review').innerHTML = '';
   $('room-line').textContent = 'Working it out…';
@@ -1071,6 +1112,7 @@ $('scan-done').onclick = function () {
     if (g !== tallyGen) return;
     if (r && r.error) return tallyFailed(r.error);
     if (!r || !r.lines) return tallyFailed(null);
+    if (r.destination_kind ? r.destination_kind !== state.dest : state.dest === 'lab') return tallyFailed(DEST_MISMATCH);
     $('confirm').disabled = false;
     state.room = r.room;
     $('room-line').textContent = r.room_in
@@ -1162,19 +1204,13 @@ function poll(g) {
       li.innerHTML = h;
       ul.appendChild(li);
     });
-    var told = [r.slack_ok === false
-      ? 'Added to ' + plabel() + ". I couldn't post the summary to the inventory channel — check it yourself if you want this logged there."
-      : 'Posted to the inventory channel.'];
-    if (r.pv_note_ok === false) {
-      told.push((r.slack_ok === false ? 'I also' : 'Added to ' + plabel() + ". I")
-        + " couldn't add this to the ticket's notes in ProVision — check it yourself if you want this logged there.");
-    }
-    say('result-msg', told.join(' '));
+    say('result-msg', r.pv_note_ok === false ? 'Added to ' + plabel()
+      + ". I couldn't add this to the ticket's notes in ProVision — check it yourself if you want this logged there." : '');
     say('todo-msg', r.todo || '', r.todo && /couldn/.test(r.todo) ? 'warn' : '');
     $('result-home').style.display = '';
     $('again').disabled = false;
     state.undoUntil = Date.now() + 2 * 60 * 60 * 1000;
-    setTimeout(function () { if (g === scanGen) $('undo').style.display = 'none'; }, 2 * 60 * 60 * 1000);
+    setTimeout(function () { if (g === scanGen) { $('undo').style.display = 'none'; $('undo-ask').hidden = true; } }, 2 * 60 * 60 * 1000);
   }).catch(function () { if (g === scanGen) setTimeout(again, 2000); });
 }
 
@@ -1183,6 +1219,8 @@ $('again').onclick = function () {
   retireBatch();
   state.lines = []; state.batch = null;
   onLost();
+  setDest('staging');
+  $('scan-hdr').textContent = scanHdr();
   $('undo').style.display = 'none';
   $('result-home').style.display = 'none';
   say('todo-msg', '');
@@ -1190,33 +1228,54 @@ $('again').onclick = function () {
   show('s-scan');
   startCamera();
 };
+var UNDO_Q = 'Undo this batch? The items come off ';
 $('undo').onclick = function () {
   if (!state.batch || Date.now() > state.undoUntil) return;
-  if (!confirm('Undo this batch? The items come off ' + plabel()
-      + ' and the stock goes back to the shelf.')) return;
-  $('undo').disabled = true;
+  say('result-msg', '');
+  $('undo-q').textContent = UNDO_Q + plabel() + ' and the stock goes back to the shelf.';
+  $('undo').style.display = 'none';
+  $('undo-ask').hidden = false;
+  var ask = $('undo-ask');
+  if (ask.scrollIntoView) ask.scrollIntoView({ block: 'nearest' });
+};
+$('undo-no').onclick = function () { $('undo-ask').hidden = true; $('undo').style.display = ''; };
+once('undo-yes', function (free) {
+  $('undo-ask').hidden = true;
+  if (!state.batch || Date.now() > state.undoUntil) { free(); return; }
   var g = scanGen;
-  api('undo', { batch_id: state.batch }).then(function (r) {
-    if (g !== scanGen) return;
+  var label = plabel();
+  var was = $('progress').textContent;
+  $('undo').disabled = true;
+  $('progress').textContent = 'Undoing — taking ' + label + "'s items off and putting the stock back…";
+  say('result-msg', '');
+  var back = function () {
+    free();
     $('undo').disabled = false;
+    $('undo').style.display = '';
+    $('again').disabled = false;
+    $('result-home').style.display = '';
+  };
+  api('undo', { batch_id: state.batch }).then(function (r) {
+    if (g !== scanGen) { free(); return; }
     if (!r || !r.ok) {
-      say('result-msg', r && r.reason === 'assigned'
+      back();
+      $('progress').textContent = was;
+      say('result-msg', r && r.message ? r.message
+        : r && r.reason === 'assigned'
         ? "This batch is already assigned in Jetbuilt, so I can't undo it. Undo it in Jetbuilt first."
         : r && r.reason === 'undone' ? 'That batch is already undone.'
-        : "I couldn't undo that one. Check " + plabel() + ' by hand.', 'bad');
+        : "I couldn't undo that one. Check " + label + ' by hand.', 'bad');
       return;
     }
+    free();
     $('undo').style.display = 'none';
+    $('again').disabled = false;
     $('result-home').style.display = '';
     $('result').innerHTML = '';
     say('todo-msg', '');
-    $('progress').textContent = 'Undone — ' + plabel()
+    $('progress').textContent = 'Undone — ' + label
       + "'s items from this batch are zeroed out and the stock is back on the shelf.";
     var saidUndo = [];
-    if (r.slack_ok === false) {
-      saidUndo.push("Undone. I couldn't post this to the inventory channel — check it yourself "
-        + 'if you want this logged there.');
-    }
     if (r.pv_note_ok === false) {
       saidUndo.push("Undone. I couldn't add this to the ticket's notes in ProVision — check it "
         + 'yourself if you want this logged there.');
@@ -1226,8 +1285,13 @@ $('undo').onclick = function () {
         + 'scanned in — the quantities are correct.');
     }
     say('result-msg', saidUndo.join(' '));
-  }).catch(function () { $('undo').disabled = false; });
-};
+  }).catch(function () {
+    if (g !== scanGen) { free(); return; }
+    back();
+    $('progress').textContent = was;
+    say('result-msg', "I couldn't reach the system. Try again.", 'bad');
+  });
+});
 
 var EC_API = 'https://co-da.app.n8n.cloud/webhook/equipment-check-out-r4w8nz/api';
 var EC_MANAGER = 'Check with the inventory manager.';

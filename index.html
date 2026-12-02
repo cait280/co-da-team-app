@@ -126,6 +126,13 @@ button.tool[disabled] .name,button.tool[disabled] .desc{opacity:.45}
 .helper{color:var(--body);font-size:13px;margin:6px 0 0}
 .row2{display:flex;gap:10px}.row2 button{flex:1}
 #scan-leave-ask .row2 button{padding:16px 10px;letter-spacing:.12em}
+#src-seg button{margin-top:0}
+#van-q{margin-top:14px}
+#van-list{margin-top:12px}
+#van-list li{padding:0;overflow:hidden}
+button.vanrow{display:block;width:100%;margin:0;padding:14px 16px;text-align:left;background:var(--card);
+  color:var(--text);border:0;border-radius:14px;min-height:0;text-transform:none;letter-spacing:normal;font:inherit}
+button.vanrow .name{display:block}button.vanrow .meta{display:block;margin-top:4px}
 </style>
 </head>
 <body>
@@ -176,12 +183,24 @@ button.tool[disabled] .name,button.tool[disabled] .desc{opacity:.45}
 
   <section id="s-scan" class="screen">
     <h2 class="hdr2" id="scan-hdr"></h2>
+    <div class="seg" id="src-seg" hidden>
+      <button id="src-van">Van S</button>
+      <button id="src-scan" class="ghost">Scan</button>
+    </div>
+    <div id="van-box" hidden>
+      <input id="van-q" type="search" autocomplete="off" placeholder="Search Van S">
+      <p class="hint" id="van-when"></p>
+      <div id="van-msg"></div>
+      <ul id="van-list"></ul>
+    </div>
+    <div id="cam-box">
     <div class="viewfinder">
       <video id="view" playsinline muted autoplay></video>
       <p class="sight" id="sight"></p>
     </div>
     <button id="capture" disabled>Capture</button>
     <p class="hint" id="scan-hint">Point the camera at a label.</p>
+    </div>
     <div id="scan-msg"></div>
     <ul id="lines"></ul>
     <p class="totals" id="totals"></p>
@@ -327,7 +346,18 @@ var TOOLS = [
 
 var state = { tool: 'ap', token: null, name: null, role: '', project: null, lines: [], batch: null,
   room: null, undoUntil: 0, busy: false, kind: 'project',
-  dest: 'staging', features: {} };
+  dest: 'staging', features: {},
+  src: 'scan', vanBatch: false, vanSent: null };
+var van = { items: null, raw: null, at: '', stale: false, refreshing: false, failed: false, gotAt: 0, asks: 0, timer: 0,
+  inflight: false, lastAsk: 0, wanted: -1, spent: false, live: 0, n: 0, stall: 0 };
+var VAN_REASK_MS = 25000, VAN_REASKS = 4, VAN_KEEP_MS = 30 * 60 * 1000, VAN_STALL_MS = 20000;
+var vanLedger = [], vanSeq = 0, VAN_DRAW_MS = 10 * 60 * 1000;
+var VAN_TEXT = {
+  updating: 'Updating the Van S list. This can take a minute.',
+  unreadable: "I can't read what's in Van S right now. Scan the label instead.",
+  empty: 'Van S shows nothing in stock right now. Scan the label instead.',
+  nomatch: 'Nothing in Van S matches that.',
+};
 
 var scanGen = 0;
 var tallyGen = 0;
@@ -613,6 +643,8 @@ function retireBatch() {
   $('back').disabled = false;
   $('undo').disabled = false;
   $('ec-again').disabled = false;
+  vanReset();
+  vanSentDrew();
   $('undo-ask').hidden = true;
   $('ec-undo').disabled = false;
   $('ec-undo-ask').hidden = true;
@@ -782,8 +814,239 @@ function setDest(d) {
 var DEST_MISMATCH = 'Something changed while you were working. Go Home and start this batch again.';
 function toLab() { return state.dest === 'lab' ? ' — to the CO-DA Lab' : ''; }
 function scanHdr() {
-  return 'Scan — ' + plabel() + ', ' + String((state.project || {}).client || '') + toLab();
+  return (state.src === 'van' && vanOn() ? 'Van S — ' : 'Scan — ') + plabel() + ', '
+    + String((state.project || {}).client || '') + toLab();
 }
+function doneText(n) {
+  return n ? 'Done scanning' : state.src === 'van' && vanOn() ? 'Pick at least one part' : 'Scan at least one label';
+}
+function vanOn() {
+  return state.tool === 'ap' && !!state.project
+    && String(state.project.kind || '').trim().toLowerCase() === 'ticket'
+    && !!(state.features && state.features.van);
+}
+function setSrc(mode, toggle) {
+  var on = vanOn();
+  state.src = on && mode === 'van' ? 'van' : 'scan';
+  var v = state.src === 'van';
+  $('src-seg').hidden = !on;
+  $('src-van').className = v ? '' : 'ghost';
+  $('src-scan').className = v ? 'ghost' : '';
+  $('van-box').hidden = !v;
+  $('cam-box').hidden = v;
+  if (on) {
+    $('scan-hdr').textContent = scanHdr();
+    $('scan-done').textContent = doneText(state.lines.filter(function (r) { return r.company_product_id; }).length);
+  }
+  if (v) { stopCamera(); onLost(); askVan(false, toggle); renderVan(); }
+  else startCamera();
+}
+function enterScan() { setSrc(vanOn() ? 'van' : 'scan'); }
+function vanReset() {
+  if (van.timer) { clearTimeout(van.timer); van.timer = 0; }
+  van.asks = 0;
+  van.spent = false;
+  state.src = 'scan';
+  state.vanBatch = false;
+  $('src-seg').hidden = true;
+  $('van-box').hidden = true;
+  $('cam-box').hidden = false;
+  $('van-q').value = '';
+}
+function vanUsable() {
+  return !!van.items && !van.failed && !van.refreshing && Date.now() - van.gotAt < VAN_KEEP_MS;
+}
+function askVan(reask, toggle) {
+  van.wanted = scanGen;
+  if (van.inflight) return;
+  if (!reask) {
+    if (van.timer) return;
+    if (vanUsable()) return;
+    if (toggle && van.spent && van.items && !van.failed) return;
+    if (van.lastAsk && Date.now() - van.lastAsk < VAN_REASK_MS) {
+      if (van.refreshing && van.asks < VAN_REASKS) {
+        var g0 = scanGen;
+        van.asks++;
+        van.timer = setTimeout(function () { van.timer = 0; if (g0 === scanGen) askVan(true); },
+          VAN_REASK_MS - (Date.now() - van.lastAsk));
+      }
+      return;
+    }
+  }
+  van.inflight = true;
+  van.lastAsk = Date.now();
+  var my = van.live = ++van.n;
+  van.stall = setTimeout(function () {
+    if (van.live !== my) return;
+    van.live = 0; van.stall = 0; van.inflight = false; van.failed = true; van.refreshing = false; renderVan();
+  }, VAN_STALL_MS);
+  api('van_list', {}).then(function (r) {
+    if (!vanHeard(my)) return;
+    van.inflight = false;
+    van.gotAt = Date.now();
+    if (!r || r.error || !r.ok) { van.failed = true; van.refreshing = false; renderVan(); return; }
+    van.failed = false;
+    van.raw = Array.isArray(r.items) ? r.items : null;
+    van.at = String(r.refreshed_at || '');
+    vanForget(van.at);
+    van.items = vanApply(van.raw, van.at);
+    van.stale = r.stale === true;
+    van.refreshing = r.refreshing === true;
+    var g = scanGen;
+    if (van.refreshing && van.wanted === g && van.asks < VAN_REASKS) {
+      van.asks++;
+      van.timer = setTimeout(function () { van.timer = 0; if (g === scanGen) askVan(true); }, VAN_REASK_MS);
+    } else if (van.refreshing && van.wanted === g) {
+      van.refreshing = false;
+      van.gotAt = 0;
+      van.spent = true;
+    } else if (van.refreshing) {
+      van.gotAt = 0;
+    }
+    renderVan();
+  }).catch(function () { if (vanHeard(my)) { van.inflight = false; van.failed = true; van.refreshing = false; renderVan(); } });
+}
+function vanHeard(my) {
+  if (van.live !== my) return false;
+  van.live = 0;
+  if (van.stall) { clearTimeout(van.stall); van.stall = 0; }
+  return true;
+}
+function vanDrew(lines) {
+  var at = Date.now(), seq = ++vanSeq;
+  (lines || []).forEach(function (l) {
+    var m = /^pick:(\d+)(?::(\d+))?$/.exec(String((l || {}).code || ''));
+    var moved = Number((l || {}).moved) || 0;
+    if (!m || moved <= 0 || !fromVanLabel(l)) return;
+    if (/(^|; )shelf: /.test(String(l.error || ''))) return;
+    vanLedger.push({ seq: seq, at: at, pid: Number(m[1]), entry: m[2] ? Number(m[2]) : 0, moved: moved });
+  });
+  van.items = vanApply(van.raw, van.at);
+  return seq;
+}
+function vanSentDrew() {
+  var sent = state.vanSent;
+  state.vanSent = null;
+  if (!sent) return;
+  var at = Date.now(), seq = ++vanSeq;
+  sent.forEach(function (l) {
+    var m = /^pick:(\d+)(?::(\d+))?$/.exec(String(l.code || ''));
+    var n = Number(l.qty) || 0;
+    if (!m || n <= 0) return;
+    vanLedger.push({ seq: seq, at: at, pid: Number(m[1]), entry: m[2] ? Number(m[2]) : 0, moved: m[2] ? 1 : n });
+  });
+  van.items = vanApply(van.raw, van.at);
+}
+function vanApply(list, at) {
+  if (!Array.isArray(list)) return null;
+  var t = Date.parse(at);
+  var out = list.slice();
+  vanLedger.forEach(function (d) {
+    if (!isNaN(t) && t >= d.at + VAN_DRAW_MS) return;
+    var left = d.moved;
+    out = out.map(function (it) {
+      if (!it || Number(it.company_product_id) !== d.pid) return it;
+      if (d.entry) return Number(it.entry_id) === d.entry ? null : it;
+      if (it.entry_id) return it;
+      var q = (Number(it.qty) || 0) - left;
+      if (q <= 0) return null;
+      var c = {};
+      for (var k in it) if (Object.prototype.hasOwnProperty.call(it, k)) c[k] = it[k];
+      c.qty = q;
+      return c;
+    }).filter(function (it) { return it !== null; });
+  });
+  return out;
+}
+function vanForget(at) {
+  var t = Date.parse(at);
+  if (isNaN(t)) return;
+  vanLedger = vanLedger.filter(function (d) { return t < d.at + VAN_DRAW_MS; });
+}
+function vanDrop(seq, full) {
+  if (full && seq) vanLedger = vanLedger.filter(function (d) { return d.seq !== seq; });
+  van.items = null; van.raw = null; van.at = ''; van.stale = false; van.refreshing = false; van.failed = false;
+  van.gotAt = 0; van.lastAsk = 0; van.spent = false;
+}
+function vanWhen(iso) {
+  var t = Date.parse(iso);
+  if (isNaN(t)) return '';
+  try {
+    return new Date(t).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' })
+      .replace(/[\u202f\u00a0]/g, ' ');
+  } catch (e) { return ''; }
+}
+function vanRows(all) {
+  var q = all ? '' : String($('van-q').value || '').trim().toLowerCase();
+  return (van.items || []).filter(function (it) {
+    return it && (!q || String(it.name || '').toLowerCase().indexOf(q) !== -1
+      || String(it.serial || '').toLowerCase().indexOf(q) !== -1);
+  }).map(function (it) {
+    var serial = !!it.entry_id;
+    var code = 'pick:' + it.company_product_id + (serial ? ':' + it.entry_id : '');
+    var cap = serial ? 1 : Math.max(0, Number(it.qty) || 0);
+    var row = findRow(code);
+    var picked = row ? row.qty : 0;
+    var full = picked >= cap;
+    return { code: code, item: it, cap: cap, name: String(it.name || ''), disabled: full,
+      line: full ? 'All picked' : serial ? 'Serial ' + it.serial
+        : cap + ' on the van' + (picked ? ' · ' + picked + ' picked' : '') };
+  });
+}
+function renderVan() {
+  if (state.src !== 'van') return;
+  var has = !van.failed && Array.isArray(van.items);
+  var msg = [];
+  if (van.failed) msg.push(VAN_TEXT.unreadable);
+  else if (!has) msg.push(van.refreshing || van.inflight ? VAN_TEXT.updating : VAN_TEXT.unreadable);
+  else {
+    if (van.refreshing) msg.push(VAN_TEXT.updating);
+    if (!van.items.length) msg.push(VAN_TEXT.empty);
+  }
+  var rows = has ? vanRows(false) : [];
+  if (has && van.items.length && !rows.length) msg.push(VAN_TEXT.nomatch);
+  say('van-msg', msg.join(' '), van.failed || (!has && !van.refreshing && !van.inflight) ? 'bad' : '');
+  var when = has ? vanWhen(van.at) : '';
+  $('van-when').textContent = !when ? '' : van.stale
+    ? 'This list is from ' + when + '. The counts may be off.' : 'Van S as of ' + when;
+  var ul = $('van-list');
+  ul.innerHTML = '';
+  rows.forEach(function (r) {
+    var li = document.createElement('li');
+    li.innerHTML = '<button class="vanrow"' + (r.disabled ? ' disabled' : '') + '><span class="name">'
+      + esc(r.name) + '</span><span class="meta">' + esc(r.line) + '</span></button>';
+    li.querySelector('button').onclick = function () { vanTap(r.code); };
+    ul.appendChild(li);
+  });
+}
+function vanTap(code) {
+  if (state.src !== 'van') return false;
+  var r = vanRows(true).filter(function (x) { return x.code === code; })[0];
+  if (!r || r.disabled) return false;
+  scanAsk(false);
+  var row = findRow(code);
+  if (row) { row.cap = r.cap; row.qty = Math.min(r.cap, row.qty + 1); }
+  else {
+    row = { code: code, qty: 1, name: r.name, desc: r.item.entry_id ? 'Serial ' + r.item.serial : '',
+      company_product_id: Number(r.item.company_product_id), source: 'van', cap: r.cap };
+    if (r.item.entry_id) row.entry_id = Number(r.item.entry_id);
+    state.lines.push(row);
+  }
+  buzz();
+  render();
+  return true;
+}
+function stepRow(row, d) {
+  row.qty = Math.max(1, row.qty + d);
+  if (row.cap) row.qty = Math.min(row.cap, row.qty);
+}
+function setRowQty(row, n) {
+  row.qty = n > 0 ? n : 1;
+  if (row.cap) row.qty = Math.min(row.cap, row.qty);
+}
+$('src-van').onclick = function () { if (state.src !== 'van') setSrc('van', true); };
+$('src-scan').onclick = function () { if (state.src !== 'scan') setSrc('scan', true); };
+$('van-q').oninput = function () { renderVan(); };
 function rememberedKind() {
   try { return localStorage.getItem(KIND_KEY) === 'ticket' ? 'ticket' : 'project'; }
   catch (e) { return 'project'; }
@@ -828,7 +1091,7 @@ function lookUp(kind) {
       $('scan-hdr').textContent = 'Scan — ' + plabel() + ', ' + r.client;
       $('scan-hdr').textContent += toLab();
       show('s-scan');
-      startCamera();
+      enterScan();
     }).catch(function () { free(); say('proj-msg', "I couldn't reach the system. Try again.", 'bad'); });
   };
 }
@@ -1047,11 +1310,10 @@ function render() {
       + '<button class="plus" aria-label="one more">+</button>'
       + '<button class="rm" aria-label="remove">✕</button></div>';
     li.innerHTML = html;
-    li.querySelector('.minus').onclick = function () { row.qty = Math.max(1, row.qty - 1); render(); };
-    li.querySelector('.plus').onclick = function () { row.qty += 1; render(); };
+    li.querySelector('.minus').onclick = function () { stepRow(row, -1); render(); };
+    li.querySelector('.plus').onclick = function () { stepRow(row, 1); render(); };
     li.querySelector('.n').onchange = function (e) {
-      var n = parseInt(e.target.value, 10);
-      row.qty = n > 0 ? n : 1;
+      setRowQty(row, parseInt(e.target.value, 10));
       render();
     };
     li.querySelector('.rm').onclick = function () { state.lines.splice(idx, 1); homeQuiet(); render(); };
@@ -1074,7 +1336,8 @@ function render() {
     : '';
   var go = $('scan-done');
   go.disabled = !usable.length;
-  go.textContent = usable.length ? 'Done scanning' : 'Scan at least one label';
+  go.textContent = doneText(usable.length);
+  renderVan();
 }
 
 function batchBody() {
@@ -1091,7 +1354,11 @@ function batchBody() {
     project_name: p.name,
     destination: (state.features && state.features.destination) ? state.dest : undefined,
     lines: state.lines.filter(function (r) { return r.company_product_id; })
-      .map(function (r) { return { code: r.code, qty: r.qty, company_product_id: r.company_product_id }; }),
+      .map(function (r) {
+        var o = { code: r.code, qty: r.qty, company_product_id: r.company_product_id };
+        if (r.source === 'van') { o.source = 'van'; if (r.entry_id) o.entry_id = r.entry_id; }
+        return o;
+      }),
   };
 }
 $('scan-done').onclick = function () {
@@ -1113,6 +1380,9 @@ $('scan-done').onclick = function () {
     if (r && r.error) return tallyFailed(r.error);
     if (!r || !r.lines) return tallyFailed(null);
     if (r.destination_kind ? r.destination_kind !== state.dest : state.dest === 'lab') return tallyFailed(DEST_MISMATCH);
+    if (body.lines.some(function (x, i) {
+      return (x.source === 'van') !== ((r.lines[i] || {}).source === 'van');
+    })) return tallyFailed(DEST_MISMATCH);
     $('confirm').disabled = false;
     state.room = r.room;
     $('room-line').textContent = r.room_in
@@ -1124,18 +1394,25 @@ $('scan-done').onclick = function () {
       var li = document.createElement('li');
       var h = '<div class="name">' + esc(l.product_name) + '</div>';
       if (l.short_description) h += '<div class="desc">' + esc(l.short_description) + '</div>';
-      h += '<div class="meta">qty ' + l.qty + ' · shelf has ' + l.on_hand
-        + '</div>';
+      var fromVan = l.source === 'van';
+      h += '<div class="meta">' + (fromVan ? 'qty ' + l.qty + ' · van has ' + l.on_hand
+        : 'qty ' + l.qty + ' · shelf has ' + l.on_hand) + '</div>';
       h += '<div class="meta">' + esc(l.from_label || 'the shelf') + ' → ' + esc(r.destination) + '</div>';
-      if (l.short > 0) {
-        h += '<div class="flag">⚠️ stock short by ' + l.short + ' — the project gets all '
-          + l.qty + ', the shelf moves ' + l.moved + ', reconcile the rest.</div>';
+      if (l.short > 0) h += '<div class="flag">' + shortFlag(l, fromVan) + '</div>';
+      if (!fromVan && Number(l.van_on_hand) > 0 && vanOn()) {
+        h += '<div class="flag">Van S has ' + Number(l.van_on_hand) + ' of these. Remove this line and pick it from Van S to take it from the van.</div>';
       }
       li.innerHTML = h;
       ul.appendChild(li);
     });
   }).catch(function () { if (g === tallyGen) tallyFailed(null); });
 };
+function fromVanLabel(l) { return String(l.from_label || '').split(' + ').indexOf('Van S') !== -1; }
+function shortFlag(l, fromVan) {
+  return fromVan
+    ? '⚠️ stock short by ' + l.short + ' — the ticket gets all ' + l.qty + ', the van moves ' + l.moved + ', reconcile the rest.'
+    : '⚠️ stock short by ' + l.short + ' — the project gets all ' + l.qty + ', the shelf moves ' + l.moved + ', reconcile the rest.';
+}
 function tallyFailed(text) {
   state.room = null;
   $('review').innerHTML = '';
@@ -1143,7 +1420,9 @@ function tallyFailed(text) {
   $('confirm').disabled = true;
   say('review-msg', text || "I couldn't work that out. Go back and try again.", 'bad');
 }
-$('back').onclick = function () { if ($('back').disabled) return; onLost(); show('s-scan'); startCamera(); };
+$('back').onclick = function () { if ($('back').disabled) return; onLost(); show('s-scan');
+  if (state.src === 'van' && vanOn()) renderVan(); else startCamera();
+};
 
 $('confirm').onclick = function () {
   if (state.busy || $('confirm').disabled) return;
@@ -1152,12 +1431,16 @@ $('confirm').onclick = function () {
   $('back').disabled = true;
   say('review-msg', '');
   var g = scanGen;
-  api('confirm', batchBody()).then(function (r) {
+  var body = batchBody();
+  var vs = body.lines.filter(function (l) { return l.source === 'van'; });
+  state.vanSent = vs.length ? vs : null;
+  api('confirm', body).then(function (r) {
     if (g !== scanGen) return;
     $('back').disabled = false;
-    if (r && r.error) return failSubmit(r.error);
-    if (!r || !r.batch_id) return failSubmit(null);
+    if (r && r.error) { if (r.error === 'unreadable') vanSentDrew(); else state.vanSent = null; return failSubmit(r.error === 'unreadable' ? null : r.error); }
+    if (!r || !r.batch_id) { state.vanSent = null; return failSubmit(null); }
     state.batch = r.batch_id;
+    state.vanBatch = state.lines.some(function (x) { return x.source === 'van'; });
     $('result').innerHTML = '';
     say('result-msg', '');
     say('todo-msg', '');
@@ -1166,7 +1449,7 @@ $('confirm').onclick = function () {
     $('again').disabled = true;
     show('s-result');
     poll(g);
-  }).catch(function () { if (g === scanGen) failSubmit(null); });
+  }).catch(function () { if (g === scanGen) { vanSentDrew(); failSubmit(null); } });
 };
 function failSubmit(text) {
   state.busy = false;
@@ -1188,7 +1471,9 @@ function poll(g) {
       return setTimeout(again, 2000);
     }
     state.busy = false;
-    if (r.state === 'failed') return failSubmit(r.error || null);
+    if (r.state === 'failed') { vanSentDrew(); return failSubmit(r.error || null); }
+    state.vanSent = null;
+    state.drawSeq = state.vanBatch ? vanDrew(r.lines) : 0;
     $('progress').textContent = 'Added to room: ' + (r.room || state.room);
     var ul = $('result');
     ul.innerHTML = '';
@@ -1196,10 +1481,7 @@ function poll(g) {
       var li = document.createElement('li');
       var h = '<div class="name">' + esc(l.product_name) + ' — ' + l.moved + ' moved</div>'
         + '<div class="meta">' + esc(l.from_label || 'the shelf') + ' → ' + esc(r.destination) + '</div>';
-      if (l.short > 0) {
-        h += '<div class="flag">⚠️ stock short by ' + l.short + ' — the project gets all '
-          + l.qty + ', the shelf moves ' + l.moved + ', reconcile the rest.</div>';
-      }
+      if (l.short > 0) h += '<div class="flag">' + shortFlag(l, fromVanLabel(l)) + '</div>';
       if (l.error) h += '<div class="flag">' + esc(l.error) + '</div>';
       li.innerHTML = h;
       ul.appendChild(li);
@@ -1226,13 +1508,14 @@ $('again').onclick = function () {
   say('todo-msg', '');
   render();
   show('s-scan');
-  startCamera();
+  enterScan();
 };
 var UNDO_Q = 'Undo this batch? The items come off ';
 $('undo').onclick = function () {
   if (!state.batch || Date.now() > state.undoUntil) return;
   say('result-msg', '');
-  $('undo-q').textContent = UNDO_Q + plabel() + ' and the stock goes back to the shelf.';
+  $('undo-q').textContent = UNDO_Q + plabel() + (state.vanBatch ? ' and the stock goes back where it came from.'
+    : ' and the stock goes back to the shelf.');
   $('undo').style.display = 'none';
   $('undo-ask').hidden = false;
   var ask = $('undo-ask');
@@ -1257,6 +1540,7 @@ once('undo-yes', function (free) {
   };
   api('undo', { batch_id: state.batch }).then(function (r) {
     if (g !== scanGen) { free(); return; }
+    if (r && (r.ok === true || Number(r.failures) > 0)) vanDrop(state.drawSeq, r.ok === true);
     if (!r || !r.ok) {
       back();
       $('progress').textContent = was;
@@ -1274,7 +1558,8 @@ once('undo-yes', function (free) {
     $('result').innerHTML = '';
     say('todo-msg', '');
     $('progress').textContent = 'Undone — ' + label
-      + "'s items from this batch are zeroed out and the stock is back on the shelf.";
+      + "'s items from this batch are zeroed out and the stock is "
+      + (state.vanBatch ? 'back where it came from.' : 'back on the shelf.');
     var saidUndo = [];
     if (r.pv_note_ok === false) {
       saidUndo.push("Undone. I couldn't add this to the ticket's notes in ProVision — check it "
@@ -1742,7 +2027,8 @@ band();
 renderTools();
 setKind(rememberedKind(), false);
 window.__ap = { codeFrom: codeFrom, parseLabel: parseLabel, state: state,
-  sight: onSight, lost: onLost, known: function () { return known; }, ec: ec };
+  sight: onSight, lost: onLost, known: function () { return known; }, ec: ec,
+  vanOn: vanOn, vanRows: vanRows, vanTap: vanTap, stepRow: stepRow, setRowQty: setRowQty, van: function () { return van; } };
 </script>
 </body>
 </html>

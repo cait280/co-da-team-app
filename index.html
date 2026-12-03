@@ -1522,6 +1522,13 @@ $('undo').onclick = function () {
   if (ask.scrollIntoView) ask.scrollIntoView({ block: 'nearest' });
 };
 $('undo-no').onclick = function () { $('undo-ask').hidden = true; $('undo').style.display = ''; };
+var sheetSay = function (r) {
+  var lines = r && Array.isArray(r.sheet_lines)
+    ? r.sheet_lines.filter(function (l) { return typeof l === 'string' && l; }) : [];
+  if (lines.length) {
+    $('result-msg').innerHTML += lines.map(function (l) { return '<div class="msg">' + esc(l) + '</div>'; }).join('');
+  }
+};
 once('undo-yes', function (free) {
   $('undo-ask').hidden = true;
   if (!state.batch || Date.now() > state.undoUntil) { free(); return; }
@@ -1549,6 +1556,7 @@ once('undo-yes', function (free) {
         ? "This batch is already assigned in Jetbuilt, so I can't undo it. Undo it in Jetbuilt first."
         : r && r.reason === 'undone' ? 'That batch is already undone.'
         : "I couldn't undo that one. Check " + label + ' by hand.', 'bad');
+      sheetSay(r);
       return;
     }
     free();
@@ -1570,6 +1578,7 @@ once('undo-yes', function (free) {
         + 'scanned in — the quantities are correct.');
     }
     say('result-msg', saidUndo.join(' '));
+    sheetSay(r);
   }).catch(function () {
     if (g !== scanGen) { free(); return; }
     back();

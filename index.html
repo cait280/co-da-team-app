@@ -269,6 +269,48 @@ button.vanrow .name{display:block}button.vanrow .meta{display:block;margin-top:4
     <button id="ec-home" class="ghost" style="display:none">Home</button>
   </section>
 
+  <section id="s-rt-project" class="screen">
+    <h2 class="hdr2">Which project?</h2>
+    <div class="card">
+      <label for="rt-proj">Project number</label>
+      <input id="rt-proj" type="text" autocomplete="off" placeholder="Project number">
+      <button id="rt-proj-go">Continue</button>
+    </div>
+    <div id="rt-proj-msg"></div>
+    <div id="rt-found" hidden>
+      <div class="card">
+        <div class="name" id="rt-proj-label"></div>
+        <div class="desc" id="rt-proj-name"></div>
+      </div>
+      <button id="rt-scan">Scan returns</button>
+    </div>
+    <button id="rt-proj-home" class="ghost">Home</button>
+  </section>
+
+  <section id="s-rt-review" class="screen">
+    <h2 class="hdr2" id="rt-review-hdr"></h2>
+    <div id="rt-review-msg"></div>
+    <ul id="rt-review"></ul>
+    <p class="totals" id="rt-review-totals"></p>
+    <button id="rt-confirm">Confirm return</button>
+    <button id="rt-back" class="ghost">Back</button>
+  </section>
+
+  <section id="s-rt-result" class="screen">
+    <div class="msg" id="rt-progress"></div>
+    <ul id="rt-result"></ul>
+    <div id="rt-result-msg"></div>
+    <div id="rt-undo-ask" hidden>
+      <div class="msg" id="rt-undo-q"></div>
+      <div class="row2"><button id="rt-undo-yes" class="danger">Yes, undo</button>
+        <button id="rt-undo-no" class="ghost">Keep it</button></div>
+    </div>
+    <button id="rt-again">New return</button>
+    <button id="rt-undo" class="danger">Undo this return</button>
+    <p class="helper" id="rt-undo-help">You can undo this for 2 hours.</p>
+    <button id="rt-home" class="ghost">Home</button>
+  </section>
+
   <section id="s-admin" class="screen">
     <h2 class="hdr2">Admin</h2>
     <div id="admin-msg"></div>
@@ -341,6 +383,8 @@ var TOOLS = [
     desc: 'Scan parts and add them to a project or a ticket.' },
   { id: 'equipment-check-out', name: 'Equipment Check Out',
     desc: 'Scan project gear and sign it out to a job or to the Lab.' },
+  { id: 'returns', name: 'Returns', gate: 'return',
+    desc: "Scan gear that came back from a job and record it on the project's sheet." },
   { id: 'admin', name: 'Admin', admin: true,
     desc: "Set PIN codes and turn anyone's access on or off." },
 ];
@@ -394,7 +438,7 @@ function home() {
   $('home-hi').textContent = first ? PORTAL.hi + first + '.' : '';
 }
 function renderTools() {
-  var shown = TOOLS.filter(function (t) { return !t.admin || state.role === 'admin'; });
+  var shown = TOOLS.filter(function (t) { return (!t.admin || state.role === 'admin') && (t.gate !== 'return' || state.canReturn === true); });
   $('tools').innerHTML = shown.map(function (t) {
     return '<li><button class="tool" id="tool-' + t.id + '">'
       + '<span class="name">' + esc(t.name) + '</span>'
@@ -408,6 +452,7 @@ function renderTools() {
 function openTool(id) {
   if (id === 'admin') return openAdmin();
   if (id === 'equipment-check-out') return openEc();
+  if (id === 'returns') return openRt();
   if (id !== 'added-parts') return;
   state.tool = 'ap';
   state.project = null;
@@ -622,6 +667,7 @@ function goHome() {
   retireBatch();
   state.tool = 'ap';
   ec.reset();
+  rt.reset();
   state.project = null;
   state.lines = [];
   state.batch = null;
@@ -646,6 +692,9 @@ function retireBatch() {
   $('ec-again').disabled = false;
   vanReset();
   vanSentDrew();
+  $('rt-undo').disabled = false;
+  $('rt-undo-ask').hidden = true;
+  if (typeof rt === 'object' && rt) rt.inflight = false;
   $('undo-ask').hidden = true;
   $('ec-undo').disabled = false;
   $('ec-undo-ask').hidden = true;
@@ -653,6 +702,7 @@ function retireBatch() {
 var SCAN_LEAVE_Q = {
   ap: "Leave without adding these? What you've scanned will be cleared.",
   ec: "Leave without signing these out? What you've scanned will be cleared.",
+  rt: "Leave without recording these? What you've scanned will be cleared.",
 };
 function scanAsk(on) {
   $('scan-leave-ask').hidden = !on;
@@ -661,7 +711,7 @@ function scanAsk(on) {
 $('scan-home').onclick = function () {
   if (Date.now() < homeQuietUntil) return;
   if (!state.lines.length) return goHome();
-  $('scan-leave-q').textContent = SCAN_LEAVE_Q[state.tool === 'ec' ? 'ec' : 'ap'];
+  $('scan-leave-q').textContent = SCAN_LEAVE_Q[state.tool === 'ec' || state.tool === 'rt' ? state.tool : 'ap'];
   scanAsk(true);
   var ask = $('scan-leave-ask');
   if (ask.scrollIntoView) ask.scrollIntoView({ block: 'nearest' });
@@ -740,6 +790,7 @@ function api(action, body) {
 }
 function signOut() {
   state.token = null; state.name = null; state.role = '';
+  state.canReturn = false;
   retireBatch();
   band();
   show('s-pin');
@@ -769,11 +820,13 @@ once('pin-go', function (free) {
     if (!r.ok) { say('pin-msg', "That PIN isn't recognized. Try again.", 'bad'); $('pin').value = ''; return; }
     state.token = r.token; state.name = r.name; state.role = r.role || 'operator';
     state.features = r.features || {};
+    state.canReturn = r.can_return === true || state.role === 'admin';
     $('pin').value = '';
     renderTools();
     band();
     home();
     show('s-home');
+    rtResume();
   }).catch(function () { free(); say('pin-msg', "I couldn't reach the system. Try again.", 'bad'); });
 });
 
@@ -1196,6 +1249,7 @@ function onSight(code) {
   look(code);
   var k = known[code];
   if (state.tool === 'ec' && k && k.company_product_id) ecLook(k.company_product_id, k.name);
+  if (state.tool === 'rt' && k && k.company_product_id) rtLook(k.company_product_id);
 }
 function onLost() {
   sighting = null;
@@ -1204,6 +1258,7 @@ function onLost() {
 }
 function paintSight() {
   if (state.tool === 'ec') return ecPaintSight();
+  if (state.tool === 'rt') return ecPaintSight();
   var cap = $('capture');
   $('view').classList[sighting ? 'add' : 'remove']('seen');
   if (!sighting) { $('sight').textContent = ''; cap.disabled = true; return; }
@@ -1216,6 +1271,7 @@ function paintSight() {
 $('capture').onclick = function () {
   scanAsk(false);
   if (state.tool === 'ec') return ecCapture();
+  if (state.tool === 'rt') return rtCapture();
   if (!sighting || sighting.captured) return;
   var code = sighting.code;
   sighting.captured = true;
@@ -1263,6 +1319,7 @@ function learn(code, k) {
   known[code] = k;
   if (readMsgCode === code && !k.labelFailed) say('scan-msg', '');
   if (state.tool === 'ec' && k.company_product_id) ecLook(k.company_product_id, k.name);
+  if (state.tool === 'rt' && k.company_product_id) rtLook(k.company_product_id);
   var row = findRow(code);
   if (row) { applyKnown(row, k); render(); }
   if (sighting && sighting.code === code) paintSight();
@@ -1291,6 +1348,7 @@ function findRow(code) {
 function render() {
   if (!state.lines.length) scanAsk(false);
   if (state.tool === 'ec') return ecRender();
+  if (state.tool === 'rt') return rtRender();
   var ul = $('lines');
   ul.innerHTML = '';
   var units = 0;
@@ -1364,6 +1422,7 @@ function batchBody() {
 }
 $('scan-done').onclick = function () {
   if (state.tool === 'ec') return ecReview();
+  if (state.tool === 'rt') return rtReview();
   var body = batchBody();
   if (!body.lines.length) return;
   stopCamera();
@@ -2032,12 +2091,400 @@ $('ec-undo-yes').onclick = function () {
   });
 };
 
+var RT_API = 'https://co-da.app.n8n.cloud/webhook/returns-v7k3qd/api';
+var RT_ALLOW_UNSIGNED = false;
+var RT_COL = { date: 10, qty: 11, person: 12 };
+var RT_FIRST_ROW = 5;
+var RT_BATCH_RE = /^rt-[A-Za-z0-9-]{6,60}$/;
+function rtS(v) { return String(v == null ? '' : v); }
+function rtClean(v) { return rtS(v).replace(/\s+/g, ' ').trim(); }
+function rtBlank(v) { return v === '' || v === null || v === undefined; }
+function rtCell(cells, i) { return cells && !rtBlank(cells[i]) ? cells[i] : ''; }
+function rtNum(v) { var n = Number(v); return rtBlank(v) || !isFinite(n) ? 0 : n; }
+function rtName(p) { return rtClean(rtS(p && p.manufacturer) + ' ' + rtS(p && p.model)); }
+function rtClass(key) { var m = /^([a-z]):/.exec(rtS(key)); return m ? m[1] : ''; }
+function rtMatches(r, p) {
+  var key = rtS(r && r.key), base = rtClass(key) === 'o' ? key.slice(2) : key, cls = rtClass(base);
+  var pid = p && p.product_id ? rtS(p.product_id) : '';
+  var name = rtName(p).toLowerCase();
+  if (cls === 'p') return pid !== '' && base === 'p:' + pid;
+  if (cls === 'c' || cls === 'm' || cls === 'x' || cls === 'a') return name !== '' && rtClean(r.cells[0]).toLowerCase() === name;
+  return false;
+}
+function rtTriple(cells) {
+  var k = rtCell(cells, RT_COL.date), l = rtCell(cells, RT_COL.qty), m = rtCell(cells, RT_COL.person);
+  if (rtBlank(k) && rtBlank(l) && rtBlank(m)) return { state: 'blank', k: '', l: '', m: '', returned: 0 };
+  var tool = typeof k === 'number' && isFinite(k) && k > 0 && typeof l === 'number' && isFinite(l) && l > 0
+    && Math.floor(l) === l && typeof m === 'string' && rtClean(m) !== '';
+  return { state: tool ? 'tool' : 'hand', k: k, l: l, m: m, returned: tool ? l : 0 };
+}
+function rtRowFacts(r) {
+  var c = r.cells;
+  var qty = rtNum(rtCell(c, 1)), cap = ecCeil(qty);
+  var lab = rtNum(rtCell(c, 4)), job = rtNum(rtCell(c, 7)), out = lab + job;
+  var t = rtTriple(c);
+  var limit = out > 0 ? out : (RT_ALLOW_UNSIGNED ? cap : 0);
+  var damaged = t.state === 'hand' || t.returned > limit || t.returned > cap;
+  var cleared = !(qty > 0);
+  var room = damaged || cleared ? 0 : Math.max(0, Math.min(limit, cap) - t.returned);
+  return { row: r.row, key: r.key, item: rtClean(c[0]), qty: qty, lab: lab, job: job, out: out, limit: limit,
+    returned: t.returned, triple: t.state, k: t.k, l: t.l, m: t.m, damaged: damaged, cleared: cleared,
+    unsigned: out <= 0, room: room };
+}
+function rtVerdict(sheet, product) {
+  var hits = [], tracked = [], facts = [], live = [], i, room = 0, returned = 0, soft = false;
+  for (i = 0; i < sheet.rows.length; i++) if (rtMatches(sheet.rows[i], product)) hits.push(sheet.rows[i]);
+  for (i = 0; i < hits.length; i++) if (rtClass(hits[i].key) !== 'o') tracked.push(hits[i]);
+  var out = function (code) { return { code: code, rows: facts, room: room, returned: returned, soft: soft }; };
+  if (!hits.length) return out('not_on_sheet');
+  if (!tracked.length) return out('ofe');
+  for (i = 0; i < tracked.length; i++) if ((sheet.counts[tracked[i].key] || 0) > 1) return out('dup_key');
+  for (i = 0; i < tracked.length; i++) facts.push(rtRowFacts(tracked[i]));
+  for (i = 0; i < facts.length; i++) returned += facts[i].returned;
+  for (i = 0; i < facts.length; i++) if (facts[i].damaged) return out('hand');
+  for (i = 0; i < facts.length; i++) if (!facts[i].cleared) live.push(facts[i]);
+  if (!live.length) return out('cleared');
+  for (i = 0; i < live.length; i++) { room += live[i].room; if (live[i].unsigned && live[i].room > 0) soft = true; }
+  if (room <= 0) return out(returned > 0 ? 'all_returned' : 'unsigned');
+  return out('ok');
+}
+function rtSheetFromTable(table) {
+  var rows = [], counts = {}, i;
+  for (i = 0; i < (table || []).length; i++) {
+    var t = table[i], key = rtClean(t.key);
+    if (!key) continue;
+    counts[key] = (counts[key] || 0) + 1;
+    rows.push({ row: RT_FIRST_ROW + i, key: key, cells: [t.item, t.qty, '', '', t.lab, '', '', t.job, '', '', t.k, t.l, t.m, '', key] });
+  }
+  return { rows: rows, counts: counts, full: false, header_bad: [], last_row: RT_FIRST_ROW + rows.length };
+}
+var RT_TITLE = 'Returns';
+var RT_FORBIDDEN_TEXT = "Returns aren't available for your sign-in.";
+var RT_SOFT_UNSIGNED = 'Not signed out through the app.';
+function rtScanRefusal(code, name, P, n, b) {
+  var sheet = ' on ' + P + "'s sheet";
+  if (code === 'not_on_sheet') return ecRefusal(code, '', name, " isn't on " + P + "'s sheet.", ["I can't record a return for it."]);
+  if (code === 'ofe') return ecRefusal(code, '', name, " belongs to the client and isn't tracked on the sheet.", ["There's nothing to record."]);
+  if (code === 'cleared') return ecRefusal(code, '', name, ' has no quantity' + sheet + '.', ["I can't record a return for it."]);
+  if (code === 'dup_key') return ecRefusal(code, '', name, ' appears twice under one entry' + sheet + '.', ["I can't tell which to use. Tell Andrew."]);
+  if (code === 'hand') return ecRefusal(code, 'The Return cells for ', name, sheet + " don't look like something I wrote.",
+    ["I've left them alone, so I can't record this one. Tell Andrew."]);
+  if (code === 'all_returned') {
+    var t = n + (b || 0), lead = t === 2 ? 'Both of ' : 'All ' + t + ' of ', is = function (k) { return k + (k === 1 ? ' is' : ' are'); };
+    var where = !b ? 'already marked returned' + sheet : !n ? 'already in your list'
+      : 'accounted for: ' + is(n) + ' marked returned' + sheet + ' and ' + is(b) + ' in your list';
+    if (t === 1) return ecRefusal(code, '', name, ' is ' + where + '.', []);
+    return ecRefusal(code, lead, name, ' are ' + where + '.', ["I can't add another."]);
+  }
+  if (code === 'unsigned') return ecRefusal(code, '', name, " hasn't been signed out on " + P + '.', ["There's nothing to return."]);
+  if (code === 'unknown') return ecRefusal(code, "I don't recognize this label.", '', '', ["Try scanning it again. If it still won't read, tell Andrew."]);
+  if (code === 'unreadable') return ecRefusal(code, "Couldn't read that label — try scanning it again.", '', '', []);
+  return ecRefusal('unreachable', "I can't check that label against " + P + ' right now. Try again in a minute.', '', '', []);
+}
+function rtUndoAsk(P) { return 'Undo this return? The quantities come off ' + P + "'s sheet."; }
+function rtUndoNetText(P) {
+  return "I couldn't reach the system, so I can't tell whether this was undone on " + P + "'s sheet. Tap Undo this return to ask again; if it already went through, I'll tell you.";
+}
+var RT_CONFIRM_NET = "I couldn't reach the system, so I can't tell whether this was recorded. Tap Confirm return again; it won't be recorded twice. If you go Home instead, it may still be recorded.";
+var RT_PENDING = 'rt.pending', RT_UNDO_WAIT = 100000;
+var rt = {
+  reset: function () { rt.project = null; rt.rows = []; rt.sheet = null;
+    rt.batchId = null; rt.inflight = false; rt.done = null; rt.undoing = null; rt.unsure = false; rt.refusals = {}; rtKeep(null); },
+};
+function rtFacts(f) { rt.facts = ec.facts = f; rt.checking = {}; rt.down = {}; }
+function rtKeep(p) {
+  try { var s = window.sessionStorage; if (p) s.setItem(RT_PENDING, JSON.stringify(p)); else s.removeItem(RT_PENDING); } catch (e) {}
+}
+function rtPending() {
+  try { var p = JSON.parse(window.sessionStorage.getItem(RT_PENDING) || 'null');
+    return RT_BATCH_RE.test(p.id) && p.project && p.lines.length ? p : null; } catch (e) { return null; }
+}
+function rtMint() { return 'rt-' + Date.now().toString(36) + '-' + String(Math.random()).slice(2, 12); }
+function rtApi(action, body) {
+  body.action = action;
+  body.token = state.token;
+  return fetch(RT_API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .then(function (r) { return r.json().catch(function () { return { error: 'unreadable' }; }); })
+    .then(function (j) { if (j && j.error === 'auth') { signOut(); throw new Error('auth'); } return j; });
+}
+var rtP = function () { return rt.project ? rt.project.label : ''; };
+var rtWhere = function () { return rt.project ? rt.project.label + (rt.project.client ? ', ' + rt.project.client : '') : ''; };
+function rtLoad(project, rows, unsigned) {
+  rt.project = project;
+  RT_ALLOW_UNSIGNED = unsigned === true;
+  rt.rows = rows || [];
+  rt.sheet = rtSheetFromTable(rt.rows);
+}
+function openRt() {
+  if (state.canReturn !== true) return;
+  state.tool = 'rt';
+  state.lines = [];
+  rt.reset();
+  rtFacts({});
+  $('rt-proj').value = '';
+  $('rt-found').hidden = true;
+  say('rt-proj-msg', '');
+  band(RT_TITLE);
+  show('s-rt-project');
+}
+$('rt-proj-home').onclick = goHome;
+once('rt-proj-go', function (free) {
+  var number = $('rt-proj').value.trim();
+  if (!number) return free();
+  $('rt-found').hidden = true;
+  say('rt-proj-msg', '');
+  var g = scanGen, jb = "I can't reach Jetbuilt right now. Try again in a minute.";
+  rtApi('rt.project', { number: number }).catch(function () { return null; }).then(function (r) {
+    if (g !== scanGen) return;
+    if (!r || !r.ok || !r.project) return say('rt-proj-msg', r && r.error === 'forbidden' ? RT_FORBIDDEN_TEXT : r && r.text || jb, 'bad');
+    rtLoad(r.project, r.rows, r.allow_unsigned);
+    rtFacts({});
+    $('rt-proj-label').innerHTML = '<b>' + esc(rtWhere()) + '</b>';
+    $('rt-proj-name').textContent = r.project.name || '';
+    $('rt-found').hidden = false;
+  }).then(free, free);
+});
+function rtDraw() { $('scan-hdr').textContent = 'Scan — ' + RT_TITLE + ' — ' + rtWhere(); render(); }
+$('rt-scan').onclick = function () {
+  if (!rt.project) return;
+  state.lines = [];
+  rtDraw();
+  say('scan-msg', '');
+  $('scan-hint').style.display = '';
+  show('s-scan');
+  startCamera();
+};
+function rtLook(cpid) {
+  if (rt.facts[cpid] || rt.checking[cpid] || !rt.project || (sighting && rt.down[cpid] === sighting)) return;
+  rt.checking[cpid] = true;
+  var g = scanGen, f = rt.facts;
+  rtApi('rt.check', { company_product_id: cpid, project_id: rt.project.project_id, project_number: rt.project.number })
+    .catch(function () { return null; }).then(function (r) {
+      if (g !== scanGen) return;
+      rt.checking[cpid] = false;
+      r = r || {};
+      if (r.ok && r.product) f[cpid] = { product: r.product };
+      else if (r.refusal && r.refusal.code !== 'unreachable' && r.error !== 'forbidden') f[cpid] = { refusal: r.refusal };
+      else {
+        rt.down[cpid] = sighting;
+        var k = sighting && known[sighting.code];
+        if (sighting && !(k && k.company_product_id === cpid)) return;
+        ecShowRefusal(r.error === 'forbidden' ? ecRefusal('forbidden', RT_FORBIDDEN_TEXT, '', '', []) : rtScanRefusal('', '', rtP()));
+        var ok = $('ec-refusal-ok'), shut = ok.onclick;
+        ok.onclick = function () { shut(); onLost(); };
+        return;
+      }
+      paintSight();
+    });
+}
+function rtBatch(cpid) {
+  return state.lines.reduce(function (t, r) { return t + (r.company_product_id === cpid ? r.qty : 0); }, 0);
+}
+function rtVerdictOf(cpid) {
+  var f = rt.facts[cpid] || {};
+  return f.product ? rtVerdict(rt.sheet, f.product) : null;
+}
+function rtOneMore(cpid) {
+  var f = rt.facts[cpid] || {}, v = rtVerdictOf(cpid), b = rtBatch(cpid);
+  if (!v) return f.refusal || rtScanRefusal('', '', rtP());
+  if (v.code === 'ok' && v.room > b) return null;
+  var name = f.product.item || rtName(f.product);
+  if (v.code === 'ok' || v.code === 'all_returned') return rtScanRefusal('all_returned', name, rtP(), v.returned, b);
+  return rtScanRefusal(v.code, name, rtP());
+}
+function rtLeft(row) {
+  var v = rtVerdictOf(row.company_product_id);
+  return v ? Math.max(0, v.room - rtBatch(row.company_product_id)) : 0;
+}
+function rtCapture() {
+  var k = sighting && !sighting.captured && known[sighting.code];
+  if (!k) return;
+  if (k.labelFailed) return ecCapture();
+  sighting.captured = true;
+  if (k.unknown) return ecShowRefusal(rtScanRefusal('unknown', '', rtP()));
+  var f = rt.facts[k.company_product_id];
+  if (!f) { sighting.captured = false; return; }
+  var no = rtOneMore(k.company_product_id);
+  if (no) return ecShowRefusal(no);
+  buzz();
+  $('scan-hint').style.display = 'none';
+  say('scan-msg', '');
+  var row = state.lines.filter(function (r) { return r.company_product_id === k.company_product_id; })[0];
+  if (row) row.qty += 1;
+  else state.lines.push({ company_product_id: k.company_product_id,
+    name: f.product.item || k.name, desc: f.product.desc || k.desc || '', qty: 1 });
+  render();
+  paintSight();
+}
+function rtHead(row) { return '<div class="name">' + esc(row.name) + '</div>' + (row.desc ? '<div class="desc">' + esc(row.desc) + '</div>' : ''); }
+function rtRender() {
+  var ul = $('lines');
+  ul.innerHTML = '';
+  state.lines.forEach(function (row, idx) {
+    var li = document.createElement('li'), left = rtLeft(row), v = rtVerdictOf(row.company_product_id) || {};
+    li.innerHTML = rtHead(row) + '<div class="meta">Now ' + row.qty + ' · ' + (left > 0 ? left + ' left after this' : 'all returned after this') + '</div>'
+      + (v.soft ? '<div class="meta">' + esc(RT_SOFT_UNSIGNED) + '</div>' : '')
+      + '<div class="qty"><button class="minus" aria-label="one fewer">−</button>'
+      + '<input class="n" type="tel" inputmode="numeric" value="' + row.qty + '">'
+      + '<button class="plus" aria-label="one more">+</button><button class="rm" aria-label="remove">✕</button></div>';
+    li.querySelector('.minus').onclick = function () { row.qty = Math.max(1, row.qty - 1); render(); };
+    li.querySelector('.plus').onclick = function () {
+      var no = rtOneMore(row.company_product_id);
+      if (no) return ecShowRefusal(no);
+      row.qty += 1; render();
+    };
+    li.querySelector('.n').onchange = function (e) {
+      var n = parseInt(e.target.value, 10);
+      row.qty = n > 0 ? Math.min(n, row.qty + rtLeft(row)) : 1;
+      render();
+    };
+    li.querySelector('.rm').onclick = function () { state.lines.splice(idx, 1); homeQuiet(); render(); };
+    ul.appendChild(li);
+  });
+  $('totals').textContent = ecTotals(state.lines);
+  $('scan-done').disabled = !state.lines.length;
+  $('scan-done').textContent = doneText(state.lines.length);
+}
+function rtReview() {
+  if (!state.lines.length) return;
+  stopCamera();
+  rtShowReview('');
+}
+function rtShowReview(text) {
+  if (!rt.batchId) rt.batchId = rtMint();
+  $('rt-back').textContent = rt.sent === rt.batchId ? 'Home' : 'Back';
+  $('rt-review-hdr').textContent = 'Review — ' + RT_TITLE + ' — ' + rtWhere();
+  $('rt-confirm').disabled = rt.inflight;
+  say('rt-review-msg', text, 'bad');
+  var ul = $('rt-review');
+  ul.innerHTML = '';
+  state.lines.forEach(function (row) {
+    var v = rtVerdictOf(row.company_product_id) || { room: 0, returned: 0 }, li = document.createElement('li');
+    var r = rt.refusals[row.company_product_id];
+    li.innerHTML = rtHead(row) + '<div class="meta">Returning ' + row.qty + ' of ' + (v.room + v.returned) + (row.qty === v.room ? ' · all returned after this' : '') + '</div>'
+      + (v.returned > 0 ? '<div class="meta">' + v.returned + ' already returned</div>' : '')
+      + (r ? '<div class="flag">' + r + '</div>' : '');
+    ul.appendChild(li);
+  });
+  $('rt-review-totals').textContent = ecTotals(state.lines);
+  show('s-rt-review');
+}
+$('rt-back').onclick = function () { if (rt.sent === rt.batchId) return rt.inflight || goHome(); onLost(); show('s-scan'); startCamera(); };
+function rtButtons(again, undo, home) {
+  $('rt-again').style.display = again ? '' : 'none';
+  $('rt-undo').style.display = $('rt-undo-help').style.display = undo ? '' : 'none';
+  $('rt-home').style.display = home ? '' : 'none';
+  $('rt-undo-ask').hidden = true;
+}
+function rtConfirm() {
+  if (rt.inflight || !rt.project || !state.lines.length) return;
+  if (!rt.batchId) rt.batchId = rtMint();
+  rt.sent = rt.batchId;
+  rt.inflight = true;
+  $('rt-confirm').disabled = true;
+  rt.refusals = {};
+  var g = scanGen;
+  rtKeep({ id: rt.batchId, who: sha256(state.name), project: rt.project, allow_unsigned: RT_ALLOW_UNSIGNED, facts: rt.facts, lines: state.lines,
+    rows: rt.rows.map(function (r) { return Object.assign({}, r, typeof r.m === 'string' && rtClean(r.m) ? { m: '-' } : {}); }) });
+  $('rt-progress').textContent = 'Recording on ' + rtP() + '…';
+  $('rt-result').innerHTML = '';
+  say('rt-result-msg', '');
+  rtButtons(false, false, false);
+  show('s-rt-result');
+  rtApi('rt.confirm', { batch_id: rt.batchId, project_id: rt.project.project_id, project_number: rt.project.number,
+    project_client: rt.project.client,
+    lines: state.lines.map(function (r) { return { company_product_id: r.company_product_id, units: r.qty }; }) })
+    .then(function (r) { if (g === scanGen) { rt.inflight = false; rtAnswer(r || {}); } },
+      function () { if (g === scanGen) { rt.inflight = false; rtShowReview(RT_CONFIRM_NET); } });
+}
+$('rt-confirm').onclick = function () { if (!$('rt-confirm').disabled) rtConfirm(); };
+function rtAnswer(r) {
+  var st = r.state, sf = /rollback_f/.test(r.code), fb = r.error === 'forbidden';
+  if (st || sf || fb) rtKeep(null);
+  if (sf) {
+    rt.batchId = null; state.lines = [];
+    $('rt-progress').textContent = '';
+    say('rt-result-msg', r.text, 'bad');
+    return rtButtons(false, false, true);
+  }
+  if (st && st !== 'busy') rt.batchId = null;
+  if (r.ok && st === 'done') return rtDone(r);
+  (r.refusals || []).forEach(function (x) { if (x.refusal) rt.refusals[x.company_product_id] = ecRefusalHtml(x.refusal); });
+  rtShowReview(st === 'refused' ? r.lead : fb ? RT_FORBIDDEN_TEXT : st ? r.text : RT_CONFIRM_NET);
+}
+function rtDone(r) {
+  rt.done = String(r.batch_id || '');
+  rt.undoUntil = Number(r.undo_until) || 0;
+  $('rt-progress').textContent = r.text || '';
+  var ul = $('rt-result');
+  ul.innerHTML = '';
+  (r.bullets || []).forEach(function (b) { var li = document.createElement('li'); li.textContent = b; ul.appendChild(li); });
+  say('rt-result-msg', '');
+  rtButtons(true, !!rt.done && Date.now() < rt.undoUntil, true);
+  var g = scanGen;
+  setTimeout(function () { if (g === scanGen && rt.done && !rt.undoing && !rt.unsure) rtButtons(true, false, true); }, Math.max(0, rt.undoUntil - Date.now()));
+}
+$('rt-again').onclick = function () {
+  if (rt.inflight || rt.undoing) return;
+  retireBatch();
+  onLost();
+  openRt();
+};
+$('rt-home').onclick = goHome;
+$('rt-undo').onclick = function () {
+  if (!rt.done || rt.undoing || (!rt.unsure && Date.now() > rt.undoUntil)) return;
+  $('rt-undo-q').textContent = rtUndoAsk(rtP());
+  $('rt-undo-ask').hidden = false;
+};
+$('rt-undo-no').onclick = function () { $('rt-undo-ask').hidden = true; };
+$('rt-undo-yes').onclick = function () {
+  $('rt-undo-ask').hidden = true;
+  if (!rt.done || rt.undoing) return;
+  var me = rt.undoing = {}, was = $('rt-progress').textContent, g = scanGen;
+  $('rt-progress').textContent = 'Undoing on ' + rtP() + '…';
+  say('rt-result-msg', '');
+  rtButtons(false, false, false);
+  var end = function (r) {
+    if (g !== scanGen || rt.undoing !== me) return;
+    rt.undoing = null;
+    var c = r && r.code, fb = r && r.error === 'forbidden', gone = r && (r.undo || c === 'undone');
+    rt.unsure = !fb && !(r && (r.text || r.refusal));
+    if (r && (gone || c === 'undo_rollback_failed')) {
+      rt.done = null;
+      $('rt-result').innerHTML = '';
+      $('rt-progress').textContent = gone ? r.text : '';
+      say('rt-result-msg', gone ? '' : r.text, 'bad');
+      return rtButtons(!!gone, false, true);
+    }
+    $('rt-progress').textContent = was;
+    say('rt-result-msg', fb ? RT_FORBIDDEN_TEXT : rt.unsure ? rtUndoNetText(rtP()) : r.text || '', 'bad');
+    if (r && r.refusal && !fb) $('rt-result-msg').innerHTML = '<div class="msg bad">' + ecRefusalHtml(r.refusal) + '</div>';
+    var over = c === 'window' || c === 'owner';
+    rtButtons(true, !over && (rt.unsure || Date.now() < rt.undoUntil), true);
+  };
+  setTimeout(function () { end(null); }, RT_UNDO_WAIT);
+  rtApi('rt.undo', { batch_id: rt.done }).then(end, function () { end(null); });
+};
+function rtResume() {
+  var p = rtPending();
+  if (!p || state.canReturn !== true || p.who !== sha256(state.name)) return;
+  retireBatch();
+  state.tool = 'rt';
+  rt.reset();
+  rtLoad(p.project, p.rows, p.allow_unsigned);
+  rtFacts(p.facts || {});
+  state.lines = p.lines;
+  rt.batchId = String(p.id);
+  band(RT_TITLE);
+  rtDraw();
+  rtConfirm();
+}
 
 band();
 renderTools();
 setKind(rememberedKind(), false);
 window.__ap = { codeFrom: codeFrom, parseLabel: parseLabel, state: state,
-  sight: onSight, lost: onLost, known: function () { return known; }, ec: ec,
+  sight: onSight, lost: onLost, known: function () { return known; }, ec: ec, rt: rt,
   vanOn: vanOn, vanRows: vanRows, vanTap: vanTap, stepRow: stepRow, setRowQty: setRowQty, van: function () { return van; } };
 </script>
 </body>

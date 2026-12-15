@@ -1603,7 +1603,10 @@ function poll(g) {
     ul.innerHTML = '';
     (r.lines || []).forEach(function (l) {
       var li = document.createElement('li');
-      var h = '<div class="name">' + esc(l.product_name) + ' — ' + l.moved + ' moved</div>'
+      var st = String(l.status || '');
+      var head = st === 'not-started' ? 'not started'
+        : st === 'stopped' ? (Number(l.moved) || 0) + ' of ' + (Number(l.planned) || 0) + ' moved' : l.moved + ' moved';
+      var h = '<div class="name">' + esc(l.product_name) + ' — ' + esc(head) + '</div>'
         + '<div class="meta">' + esc(l.from_label || 'the shelf') + ' → ' + esc(r.destination) + '</div>';
       if (l.short > 0) h += '<div class="flag">' + shortFlag(l, fromVanLabel(l)) + '</div>';
       if (l.error) h += '<div class="flag">' + esc(l.error) + '</div>';
@@ -1612,7 +1615,7 @@ function poll(g) {
     });
     say('result-msg', r.pv_note_ok === false ? 'Added to ' + plabel()
       + ". I couldn't add this to the ticket's notes in ProVision — check it yourself if you want this logged there." : '');
-    say('todo-msg', r.todo || '', r.todo && /couldn/.test(r.todo) ? 'warn' : '');
+    say('todo-msg', r.todo || '', r.todo && (r.stopped === true || /couldn/.test(r.todo)) ? 'warn' : '');
     $('result-home').style.display = '';
     $('again').disabled = false;
     state.undoUntil = Date.now() + 2 * 60 * 60 * 1000;

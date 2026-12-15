@@ -105,6 +105,7 @@ li{padding:14px 16px;margin-bottom:12px}
 .hi:empty{display:none}
 .formhdr{margin:0 0 14px;font:500 15px/1.35 var(--head);letter-spacing:.01em;color:var(--text)}
 #admin-users .row2 button{margin-top:12px;padding:13px 8px;font-size:11px;letter-spacing:.12em}
+#admin-users > .card{margin-bottom:12px}
 #admin-find-results li{padding:0;overflow:hidden}
 #admin-find-results{margin:12px 0 0}
 button.linky{display:inline;margin:0;padding:0;border:0;background:none;color:var(--body);
@@ -421,6 +422,7 @@ var say = function (where, text, kind) {
   if (where === 'scan-msg') readMsgCode = null;
   $(where).innerHTML = text ? '<div class="msg ' + (kind || '') + '"></div>' : '';
   if (text) $(where).firstChild.textContent = text;
+  if (text && where === 'admin-msg') adminSee($(where));
 };
 var esc = function (s) { var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; };
 var band = function (segment) {
@@ -473,8 +475,44 @@ function adminStatus(u) {
   if (u.locked) return 'Locked';
   return 'Active';
 }
+var adminSpot = '';
+function adminSee(el) { if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' }); }
+function adminPark() {
+  var ul = $('admin-users'), box = ul.parentNode;
+  if (!box || !box.insertBefore) return false;
+  box.insertBefore($('admin-msg'), ul);
+  box.insertBefore($('admin-pin-form'), ul.nextSibling);
+  return true;
+}
+function adminRows() {
+  var c = $('admin-users').children, form = $('admin-pin-form'), msg = $('admin-msg'), out = [];
+  for (var k = 0; k < c.length; k++) if (c[k] !== form && c[k] !== msg) out.push(c[k]);
+  return out;
+}
+function adminIndex(slack) {
+  for (var k = 0; k < adminUsers.length; k++) if (adminUsers[k].slack_user === slack) return k;
+  return -1;
+}
+function adminRow(slack) {
+  var k = adminIndex(slack);
+  return k < 0 ? null : adminRows()[k] || null;
+}
+function adminPlace() {
+  var ul = $('admin-users'), msg = $('admin-msg'), form = $('admin-pin-form'), add = $('admin-add-form');
+  var box = ul.parentNode;
+  if (!box || !box.insertBefore) return;
+  box.insertBefore(msg, ul);
+  var pinLi = pinTarget ? adminRow(pinTarget.slack_user) : null;
+  if (pinTarget && !pinLi) { pinTarget = null; $('admin-pin-form').hidden = true; }
+  if (pinLi) { if (form.parentNode !== ul || pinLi.nextSibling !== form) ul.insertBefore(form, pinLi.nextSibling); }
+  else if (form.parentNode !== box || ul.nextSibling !== form) box.insertBefore(form, ul.nextSibling);
+  var spotLi = adminRow(adminSpot);
+  if (spotLi) ul.insertBefore(msg, spotLi === pinLi ? form.nextSibling : spotLi.nextSibling);
+  else if (adminSpot === 'add') add.parentNode.insertBefore(msg, add.nextSibling);
+}
 function renderAdmin() {
-  $('admin-users').innerHTML = adminUsers.map(function (u, i) {
+  var ul = $('admin-users'), form = $('admin-pin-form');
+  var html = adminUsers.map(function (u, i) {
     return '<li><div class="name">' + esc(u.name) + '</div>'
       + '<div class="desc">' + esc(u.slack_user) + ' · ' + esc(adminStatus(u)) + '</div>'
       + '<div class="row2">'
@@ -484,11 +522,23 @@ function renderAdmin() {
       + (adminUnlock === true && u.locked ? '<button class="ghost" id="au' + i + '-unl">Unlock</button>' : '')
       + '</div></li>';
   }).join('');
+  var at = pinTarget ? adminIndex(pinTarget.slack_user) : -1;
+  if (at >= 0 && form.parentNode === ul && ul.removeChild) {
+    adminRows().forEach(function (li) { ul.removeChild(li); });
+    var tmp = document.createElement('ul');
+    tmp.innerHTML = html;
+    var rows = [].slice.call(tmp.children);
+    rows.forEach(function (li, k) { if (k <= at) ul.insertBefore(li, form); else ul.appendChild(li); });
+  } else {
+    adminPark();
+    ul.innerHTML = html;
+  }
   adminUsers.forEach(function (u, i) {
     $('au' + i + '-pin').onclick = function () { openSetPin(u); };
     $('au' + i + '-act').onclick = function () { setActive(u); };
     if (adminUnlock === true && u.locked) $('au' + i + '-unl').onclick = function () { unlockUser(u); };
   });
+  adminPlace();
 }
 function adminCall(op, body, onOk) {
   var payload = body || {};
@@ -511,9 +561,11 @@ function adminFailed(r) {
     : "I couldn't do that one. Try again.", 'bad');
 }
 function openAdmin() {
+  adminSpot = ''; pinTarget = null;
   say('admin-msg', '');
   $('admin-pin-form').hidden = true;
   $('admin-add-form').hidden = true;
+  adminPlace();
   band('Admin');
   show('s-admin');
   adminCall('list', {}, function (r) {
@@ -525,35 +577,44 @@ function openAdmin() {
   });
 }
 function unlockUser(u) {
+  adminSpot = u.slack_user; adminPlace();
+  say('admin-msg', '');
   adminCall('unlock', { slack_user: u.slack_user }, function () {
     say('admin-msg', u.name + "'s sign-in is unlocked.");
   });
 }
 function openSetPin(u) {
   pinTarget = u;
+  adminSpot = u.slack_user; adminPlace();
   say('admin-msg', '');
   $('admin-pin-who').textContent = 'Set a PIN for ' + u.name;
   $('admin-pin1').value = '';
   $('admin-pin2').value = '';
   $('admin-add-form').hidden = true;
   $('admin-pin-form').hidden = false;
+  adminSee($('admin-pin-form'));
 }
 function setActive(u) {
   if (u.active && !confirm('Disable ' + u.name + "'s access? They won't be able to log in until "
       + 'you turn it back on.')) return;
+  adminSpot = u.slack_user; adminPlace();
+  say('admin-msg', '');
   adminCall('setActive', { slack_user: u.slack_user, active: !u.active }, function () {
     say('admin-msg', u.name + (u.active ? "'s access is off." : "'s access is back on."));
   });
 }
 once('admin-pin-go', function (free) {
+  if (pinTarget) { adminSpot = pinTarget.slack_user; adminPlace(); }
   var a = $('admin-pin1').value.trim(), b = $('admin-pin2').value.trim();
   if (!/^\d{4,6}$/.test(a)) { say('admin-msg', '4 to 6 digits, numbers only.', 'bad'); free(); return; }
   if (a !== b) { say('admin-msg', "Those two PINs don't match. Try again.", 'bad'); free(); return; }
   var who = pinTarget || {};
   adminCall('setPin', { slack_user: who.slack_user, pin_h1: sha256(PIN_SALT + ':' + a) },
     function (r) {
-      $('admin-pin-form').hidden = true;
-      $('admin-pin1').value = ''; $('admin-pin2').value = '';
+      if (pinTarget === who) {
+        $('admin-pin-form').hidden = true;
+        $('admin-pin1').value = ''; $('admin-pin2').value = '';
+      }
       say('admin-msg', "I've set " + String(who.name || '') + "'s PIN.");
       if (r && r.unlocked === true) say('admin-msg', "I've set " + String(who.name || '') + "'s PIN and unlocked their sign-in.");
     }).then(free, free);
@@ -564,6 +625,7 @@ $('admin-pin-cancel').onclick = function () {
   say('admin-msg', '');
 };
 $('admin-add').onclick = function () {
+  adminSpot = 'add'; adminPlace();
   say('admin-msg', '');
   $('admin-pin-form').hidden = true;
   $('admin-name').value = ''; $('admin-slack').value = '';
@@ -572,6 +634,7 @@ $('admin-add').onclick = function () {
   $('admin-slack-link').hidden = false;
   findClear();
   $('admin-add-form').hidden = false;
+  adminSee($('admin-add-form'));
 };
 $('admin-add-cancel').onclick = function () { $('admin-add-form').hidden = true; };
 

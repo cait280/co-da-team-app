@@ -136,6 +136,47 @@ button.tool[disabled] .name,button.tool[disabled] .desc{opacity:.45}
 button.vanrow{display:block;width:100%;margin:0;padding:14px 16px;text-align:left;background:var(--card);
   color:var(--text);border:0;border-radius:14px;min-height:0;text-transform:none;letter-spacing:normal;font:inherit}
 button.vanrow .name{display:block}button.vanrow .meta{display:block;margin-top:4px}
+button.linky.typelink{display:block;width:100%;margin:14px 0 0;padding:0;min-height:44px;text-align:center;
+  font-size:14px;color:var(--body);text-decoration:underline}
+#type-open-van{margin-top:10px}
+#type-box{margin:14px 0 18px;scroll-margin-top:calc(111px + env(safe-area-inset-top))}
+#type-row{display:flex;gap:10px;align-items:stretch}
+#type-q{flex:1;min-width:0}
+#type-go{flex:none;width:104px;margin:0;padding:18px 10px;min-height:52px}
+#type-msg{margin:12px 0 0;min-height:0;font-size:14px;line-height:20px;color:var(--body)}
+#type-msg.bad{color:var(--bad)}
+#type-cancel,#type-list-cancel,#type-not{margin-top:12px}
+#type-list-hdr{margin-top:0}
+#type-more{margin-top:14px}
+#type-back{margin-top:18px}
+#type-add{margin-top:22px}
+#type-list li{padding:0;overflow:hidden}
+#type-list button.typerow{display:block;width:100%;margin:0;padding:14px 16px;text-align:left;background:var(--card);
+  color:var(--text);border:0;border-radius:14px;text-transform:none;letter-spacing:normal;font:inherit;min-height:56px}
+#type-list .typerow .name{display:block;font-size:15px;font-weight:600;overflow-wrap:anywhere}
+#type-list .typerow .desc{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;
+  font-size:13px;color:var(--body)}
+.typelab{display:block;font:500 11px/1.4 var(--head);text-transform:uppercase;letter-spacing:.22em;color:var(--body);
+  margin:0 0 10px}
+.typeval{margin:0;font-size:17px;color:var(--text);overflow-wrap:anywhere}
+.typeval+.typelab{margin-top:14px}
+.qr-card{border-radius:20px;padding:28px 16px 24px;text-align:center;background:#FFFFFF}
+.qr-card::before{content:"";display:block;width:28px;height:2px;margin:0 auto 16px;background:var(--copper)}
+.qr-cap{margin:0 0 20px;font:500 19px/1.3 var(--head);letter-spacing:.01em;color:var(--text);text-wrap:balance}
+.qr-cap span{white-space:nowrap}
+.qr-card svg{display:block;margin:0 auto;width:min(294px,100%,max(200px,calc(100vh - 388px - env(safe-area-inset-top))));
+  width:min(294px,100%,max(200px,calc(100svh - 388px - env(safe-area-inset-top))));height:auto;aspect-ratio:1;shape-rendering:crispEdges}
+.qr-note{margin:16px 0 0;font:400 14px/1.4 var(--sans);color:var(--body)}
+#qr-home{margin-top:32px}
+@media (max-height:520px) and (orientation:landscape){
+.qr-card{display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:24px;align-items:center;padding:16px 20px;text-align:left}
+.qr-card::before{display:none}
+.qr-card [data-qr]{grid-column:1;grid-row:1 / span 2}
+.qr-cap{grid-column:2;grid-row:1;align-self:end;margin:0 0 8px}
+.qr-note{grid-column:2;grid-row:2;align-self:start;margin:0}
+.qr-card svg{width:min(160px,max(120px,calc(100vh - 229px - env(safe-area-inset-top))));width:min(160px,max(120px,calc(100svh - 229px - env(safe-area-inset-top))))}
+#qr-home{margin-top:16px}
+}
 </style>
 </head>
 <body>
@@ -194,6 +235,7 @@ button.vanrow .name{display:block}button.vanrow .meta{display:block;margin-top:4
       <input id="van-q" type="search" autocomplete="off" placeholder="Search Van S">
       <p class="hint" id="van-when"></p>
       <div id="van-msg"></div>
+      <button id="type-open-van" class="linky typelink" hidden>Type a model number</button>
       <ul id="van-list"></ul>
     </div>
     <div id="cam-box">
@@ -203,6 +245,30 @@ button.vanrow .name{display:block}button.vanrow .meta{display:block;margin-top:4
     </div>
     <button id="capture" disabled>Capture</button>
     <p class="hint" id="scan-hint">Point the camera at a label. I add it as soon as I can read it.</p>
+    <button id="type-open-cam" class="linky typelink" hidden>Type a model number</button>
+    </div>
+    <div id="type-box" class="card" hidden>
+      <div id="type-field">
+        <label for="type-q">Model number</label>
+        <div id="type-row"><input id="type-q" type="text" inputmode="text" autocapitalize="characters" autocorrect="off"
+          autocomplete="off" spellcheck="false" enterkeyhint="go" maxlength="60"><button id="type-go">Submit</button></div>
+        <p id="type-msg" role="status" aria-live="polite"></p>
+        <button id="type-cancel" class="ghost">Cancel</button>
+      </div>
+      <div id="type-pick" hidden>
+        <p class="hint" id="type-list-hdr"></p>
+        <ul id="type-list"></ul>
+        <p class="hint" id="type-more" hidden>Showing the first 8. Type more of the model to narrow it.</p>
+        <button id="type-sim-list" class="linky typelink" hidden>Show similar parts</button>
+        <button id="type-back" class="ghost">Back</button>
+        <button id="type-list-cancel" class="ghost">Cancel</button>
+      </div>
+      <div id="type-card" hidden>
+        <div id="type-spec"></div>
+        <button id="type-add">Add this part</button>
+        <button id="type-not" class="ghost">Not this one</button>
+        <button id="type-sim-card" class="linky typelink" hidden>Show similar parts</button>
+      </div>
     </div>
     <div id="scan-msg"></div>
     <ul id="lines"></ul>
@@ -349,6 +415,17 @@ button.vanrow .name{display:block}button.vanrow .meta{display:block;margin-top:4
     <button id="admin-home" class="ghost">Home</button>
   </section>
 
+  <section id="s-help-desk-qr" class="screen">
+    <div class="card qr-card">
+      <p class="qr-cap">Scan to reach the <span>CO-DA</span> Shield Help Desk</p>
+      <div data-qr>
+<svg viewBox="0 0 49 49" role="img" aria-label="QR code for the CO-DA Shield Help Desk" shape-rendering="crispEdges"><rect width="49" height="49" fill="#FFFFFF"/><path stroke="#000000" d="M4 4.5h7m3 0h2m3 0h1m1 0h6m2 0h2m1 0h1m1 0h3m1 0h7M4 5.5h1m5 0h1m2 0h1m1 0h1m2 0h1m2 0h1m3 0h1m3 0h5m4 0h1m5 0h1M4 6.5h1m1 0h3m1 0h1m1 0h2m1 0h8m2 0h2m2 0h1m1 0h2m1 0h2m2 0h1m1 0h3m1 0h1M4 7.5h1m1 0h3m1 0h1m1 0h1m1 0h1m3 0h2m4 0h2m1 0h2m1 0h5m1 0h1m1 0h1m1 0h3m1 0h1M4 8.5h1m1 0h3m1 0h1m1 0h1m1 0h1m1 0h1m5 0h1m1 0h4m1 0h1m2 0h1m2 0h2m1 0h1m1 0h3m1 0h1M4 9.5h1m5 0h1m1 0h3m3 0h2m1 0h2m1 0h1m3 0h1m2 0h2m1 0h1m1 0h1m1 0h1m5 0h1M4 10.5h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7M12 11.5h2m1 0h1m3 0h2m1 0h1m1 0h3m3 0h3m2 0h2M4 12.5h1m1 0h5m2 0h2m1 0h1m1 0h1m2 0h1m1 0h2m1 0h1m2 0h2m2 0h1m1 0h2m1 0h5M5 13.5h3m3 0h1m3 0h1m5 0h3m1 0h1m6 0h1m2 0h2m1 0h3m1 0h1m1 0h1M9 14.5h4m1 0h1m1 0h4m1 0h1m2 0h3m4 0h1m4 0h2m1 0h2m2 0h1M4 15.5h2m1 0h1m6 0h1m1 0h1m2 0h1m4 0h4m2 0h1m1 0h1m2 0h3m1 0h1m1 0h1m1 0h2M4 16.5h1m1 0h1m2 0h2m2 0h4m2 0h3m1 0h2m2 0h4m1 0h2m1 0h3m3 0h2m1 0h1M4 17.5h1m1 0h3m6 0h2m3 0h1m1 0h1m7 0h2m3 0h1m2 0h3m2 0h2M5 18.5h1m2 0h1m1 0h2m1 0h1m1 0h5m2 0h1m1 0h1m1 0h4m1 0h2m3 0h2m2 0h2M6 19.5h2m1 0h1m2 0h2m1 0h1m1 0h2m6 0h3m2 0h2m2 0h1m3 0h3m2 0h1M5 20.5h3m1 0h4m1 0h3m1 0h4m2 0h1m1 0h4m1 0h7m1 0h1m1 0h2M4 21.5h1m1 0h4m5 0h2m3 0h1m1 0h3m2 0h1m4 0h1m1 0h3m1 0h3m1 0h1m1 0h1M4 22.5h3m2 0h2m2 0h3m2 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m2 0h1m2 0h1m1 0h1m1 0h1m1 0h2M8 23.5h2m1 0h3m1 0h4m5 0h1m5 0h3m7 0h2m2 0h1M4 24.5h1m3 0h1m1 0h1m2 0h2m1 0h5m1 0h2m1 0h2m1 0h1m3 0h1m1 0h1m4 0h1m1 0h2M4 25.5h3m2 0h1m1 0h1m2 0h1m1 0h4m1 0h1m1 0h2m2 0h1m1 0h2m3 0h3m3 0h5M6 26.5h6m5 0h1m3 0h1m3 0h2m2 0h6m1 0h1m4 0h1M5 27.5h1m5 0h1m2 0h1m1 0h3m1 0h1m1 0h1m1 0h4m2 0h3m1 0h2m1 0h4m2 0h2M5 28.5h4m1 0h3m1 0h2m1 0h2m1 0h2m5 0h3m1 0h1m1 0h1m5 0h1m1 0h4M4 29.5h1m3 0h2m1 0h1m1 0h2m1 0h3m1 0h2m2 0h5m5 0h2m1 0h2m1 0h2m1 0h2M4 30.5h1m2 0h1m1 0h2m1 0h2m2 0h1m1 0h3m3 0h1m1 0h1m1 0h2m1 0h4m1 0h1m2 0h2M4 31.5h1m1 0h2m1 0h1m1 0h1m1 0h5m1 0h1m3 0h1m1 0h1m2 0h1m2 0h1m2 0h6m1 0h1m2 0h1M6 32.5h1m2 0h2m7 0h2m1 0h1m4 0h1m2 0h2m2 0h1m1 0h3m1 0h1m1 0h2M4 33.5h2m1 0h3m4 0h4m1 0h1m1 0h2m1 0h3m1 0h1m2 0h5m2 0h7M4 34.5h1m2 0h2m1 0h1m1 0h2m5 0h2m1 0h2m5 0h2m6 0h6M4 35.5h1m3 0h2m3 0h5m5 0h4m1 0h1m3 0h1m4 0h5M4 36.5h1m1 0h3m1 0h1m3 0h2m4 0h2m1 0h1m2 0h1m2 0h2m2 0h1m2 0h7M12 37.5h1m1 0h2m1 0h2m2 0h5m1 0h1m1 0h2m1 0h1m3 0h1m3 0h2m1 0h2M4 38.5h7m2 0h1m3 0h1m1 0h1m1 0h1m2 0h2m3 0h3m2 0h3m1 0h1m1 0h2M4 39.5h1m5 0h1m1 0h4m1 0h3m1 0h2m2 0h2m2 0h1m1 0h1m2 0h3m3 0h2m1 0h1M4 40.5h1m1 0h3m1 0h1m1 0h1m4 0h3m4 0h2m2 0h1m1 0h2m2 0h1m1 0h5m1 0h2M4 41.5h1m1 0h3m1 0h1m1 0h1m2 0h3m1 0h1m2 0h6m1 0h1m2 0h1m1 0h4m1 0h1m1 0h1M4 42.5h1m1 0h3m1 0h1m1 0h2m1 0h1m1 0h1m3 0h1m2 0h3m2 0h5m3 0h5M4 43.5h1m5 0h1m2 0h4m2 0h4m1 0h2m1 0h2m1 0h1m3 0h3m1 0h1m1 0h1m2 0h1M4 44.5h7m1 0h2m2 0h1m2 0h1m1 0h1m3 0h2m2 0h5m1 0h1m2 0h5"/></svg>
+      </div>
+      <p class="qr-note">Opens the help desk contact page.</p>
+    </div>
+    <button class="ghost" id="qr-home">Home</button>
+  </section>
+
   <section id="s-result" class="screen">
     <div class="msg" id="progress"></div>
     <ul id="result"></ul>
@@ -387,6 +464,8 @@ var TOOLS = [
     desc: 'Scan project gear and sign it out to a job or to the Lab.' },
   { id: 'returns', name: 'Returns', gate: 'return',
     desc: "Scan gear that came back from a job and record it on the project's sheet." },
+  { id: 'help-desk-qr', name: 'Shield Help Desk QR',
+    desc: 'Show a client the help desk code to scan.' },
   { id: 'admin', name: 'Admin', admin: true,
     desc: "Set PIN codes and turn anyone's access on or off." },
 ];
@@ -456,6 +535,7 @@ function openTool(id) {
   if (id === 'admin') return openAdmin();
   if (id === 'equipment-check-out') return openEc();
   if (id === 'returns') return openRt();
+  if (id === 'help-desk-qr') { $('qr-home').onclick = goHome; band('Shield Help Desk QR'); show('s-help-desk-qr'); return; }
   if (id !== 'added-parts') return;
   state.tool = 'ap';
   state.project = null;
@@ -746,6 +826,10 @@ function goHome() {
   show('s-home');
 }
 function retireBatch() {
+  closeType(false);
+  $('type-open-cam').hidden = true;
+  $('type-open-van').hidden = true;
+  typedMemo = {};
   scanGen++;
   tallyGen++;
   looking = {};
@@ -948,6 +1032,7 @@ function vanOn() {
     && !!(state.features && state.features.van);
 }
 function setSrc(mode, toggle) {
+  typeLinks();
   var on = vanOn();
   state.src = on && mode === 'van' ? 'van' : 'scan';
   var v = state.src === 'van';
@@ -1169,6 +1254,189 @@ function setRowQty(row, n) {
 $('src-van').onclick = function () { if (state.src !== 'van') setSrc('van', true); };
 $('src-scan').onclick = function () { if (state.src !== 'scan') setSrc('scan', true); };
 $('van-q').oninput = function () { renderVan(); };
+
+var TYPE_MS = 20000;
+var TYPE_TEXT = { empty: 'Type a model number first.', short: 'Type at least 3 letters or numbers.',
+  long: "That's too long. Type the model number only.",
+  none: 'No part found for that model. Check the number and try again.',
+  exact: 'More than one part has that model. Tap the one you mean.',
+  near: 'No exact match. These are close. Tap the one you mean.', similar: 'These are close. Tap the one you mean.',
+  offline: "You're offline. Connect and try again.",
+  unavailable: "I couldn't look that up right now. Try again in a minute.",
+  reach: "I couldn't reach the system. Try again.", slow: "That's taking too long. Try again.", looking: 'Looking up…' };
+var typeShown = false, typeGen = 0, typeTimer = 0, typeBusy = false, typedMemo = {}, typedBack = 'scan';
+var typeAns = null, typeCard = null, typeFrom = 'field', typeSim = false, typeSimFrom = 'card';
+function typeOn() { return state.tool === 'ap' && !!(state.features && state.features.find); }
+function typeLinks() {
+  var on = typeOn();
+  $('type-open-cam').hidden = !on;
+  $('type-open-van').hidden = !(on && vanOn());
+}
+function typeKey(q) { return String(q).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''); }
+function typeSay(text, bad) { var m = $('type-msg'); m.textContent = text || ''; m.className = bad ? 'bad' : ''; }
+function typeView(v) { $('type-field').hidden = v !== 'field'; $('type-pick').hidden = v !== 'list'; $('type-card').hidden = v !== 'card'; }
+function typeIdle() { typeBusy = false; $('type-q').readOnly = false; $('type-go').disabled = false; }
+function typeOpen() {
+  if (typeShown) return;
+  if (!typeOn()) return;
+  typeShown = true;
+  typedBack = state.src === 'van' && vanOn() ? 'van' : 'scan';
+  stopCamera();
+  onLost();
+  $('cam-box').hidden = true;
+  $('van-box').hidden = true;
+  $('src-seg').hidden = true;
+  $('type-q').value = '';
+  typeSay('');
+  typeView('field');
+  $('type-box').hidden = false;
+  if ($('type-box').scrollIntoView) $('type-box').scrollIntoView({ block: 'start' });
+  $('type-q').focus();
+}
+function closeType(restart) {
+  if (!typeShown) return;
+  typeShown = false;
+  typeGen++;
+  clearTimeout(typeTimer);
+  typeTimer = 0;
+  typeIdle();
+  $('type-box').hidden = true;
+  if (typedBack === 'van') $('van-box').hidden = false; else $('cam-box').hidden = false;
+  $('src-seg').hidden = !vanOn();
+  if (restart && typedBack === 'scan') startCamera();
+}
+function typeFind() {
+  if (typeBusy) return;
+  if (!typeShown) return;
+  var q = String($('type-q').value || '').replace(/\s+/g, ' ').trim();
+  if (!q) return typeSay(TYPE_TEXT.empty, true);
+  if (typeKey(q).length < 3) return typeSay(TYPE_TEXT.short, true);
+  if (Object.prototype.hasOwnProperty.call(typedMemo, q)) { typeSay(''); return typeShow(q, typedMemo[q]); }
+  if (navigator.onLine === false) return typeSay(TYPE_TEXT.offline, true);
+  clearTimeout(typeTimer);
+  typeGen++;
+  var gen = typeGen;
+  typeTimer = setTimeout(function () {
+    if (gen !== typeGen) return;
+    typeGen++;
+    typeTimer = 0;
+    typeIdle();
+    typeSay(TYPE_TEXT.slow, true);
+  }, TYPE_MS);
+  typeBusy = true;
+  $('type-q').readOnly = true;
+  $('type-go').disabled = true;
+  typeSay(TYPE_TEXT.looking);
+  api('find', { q: q }).then(function (r) {
+    if (gen !== typeGen) return;
+    clearTimeout(typeTimer);
+    typeTimer = 0;
+    typeIdle();
+    typeReply(q, r);
+  }).catch(function () {
+    if (gen !== typeGen) return;
+    clearTimeout(typeTimer);
+    typeTimer = 0;
+    typeIdle();
+    typeSay(TYPE_TEXT.reach, true);
+  });
+}
+function typeOk(r) {
+  var good = function (l) { return Array.isArray(l) && l.every(function (x) { return !!x && Number(x.company_product_id) > 0; }); };
+  if (r.status === 'none') return true;
+  if (!good(r.items) || !r.items.length || !good(r.similar || [])) return false;
+  return r.status === 'one' || (r.status === 'several' && (r.match === 'exact' || r.match === 'near'));
+}
+function typeReply(q, r) {
+  r = r || {};
+  if (r.ok === true && typeOk(r)) {
+    if (r.status === 'none') return typeSay(TYPE_TEXT.none, true);
+    typedMemo[q] = r;
+    typeSay('');
+    return typeShow(q, r);
+  }
+  var e = r.ok === true ? '' : r.error;
+  typeSay(e === 'short' || e === 'long' || e === 'unavailable' ? TYPE_TEXT[e] : TYPE_TEXT.reach, true);
+}
+function typeShow(q, r) {
+  typeAns = { q: q, r: r };
+  if (r.status === 'one') typeCardOf(r.items[0], 'field');
+  else typeList(false);
+}
+function typeName(it) { return [it.manufacturer, it.model].filter(Boolean).join(' '); }
+function typeList(sim) {
+  var r = typeAns.r, list = sim ? (r.similar || []) : r.items;
+  typeSim = sim;
+  $('type-list-hdr').textContent = sim ? TYPE_TEXT.similar : TYPE_TEXT[r.match];
+  $('type-more').hidden = !(sim ? r.similar_more : r.more);
+  $('type-sim-list').hidden = sim || r.match !== 'exact' || !(r.similar || []).length;
+  var ul = $('type-list');
+  ul.innerHTML = '';
+  list.slice(0, 8).forEach(function (it) {
+    var li = document.createElement('li');
+    li.innerHTML = '<button class="typerow"><span class="name">' + esc(typeName(it)) + '</span>'
+      + (it.short_description ? '<span class="desc">' + esc(it.short_description) + '</span>' : '') + '</button>';
+    li.querySelector('button').onclick = function () { typeCardOf(it, sim ? 'similar' : 'list'); };
+    ul.appendChild(li);
+  });
+  typeView('list');
+}
+function typeCardOf(it, from) {
+  typeCard = it;
+  typeFrom = from;
+  var h = '';
+  [['Manufacturer', it.manufacturer], ['Model', it.model], ['Description', it.short_description]].forEach(function (p) {
+    if (p[1]) h += '<span class="typelab">' + p[0] + '</span><p class="typeval">' + esc(p[1]) + '</p>';
+  });
+  $('type-spec').innerHTML = h;
+  $('type-sim-card').hidden = !(from === 'field' && (typeAns.r.similar || []).length);
+  typeView('card');
+}
+function typeAdd() {
+  if (!typeShown || !typeCard) return;
+  var pid = Number(typeCard.company_product_id), it = typeCard;
+  var row = state.lines.filter(function (x) { return x.source !== 'van' && !x.pending && Number(x.company_product_id) === pid; })[0];
+  if (row) row.qty += 1;
+  else {
+    row = { code: 'typed:' + pid, qty: 1, name: typeName(it), desc: it.short_description || '', company_product_id: pid };
+    state.lines.push(row);
+  }
+  closeType(true);
+  buzz();
+  render();
+  var li = ($('lines').children || [])[state.lines.indexOf(row)];
+  if (li && li.scrollIntoView) li.scrollIntoView({ block: 'nearest' });
+}
+function typeMerge(row) {
+  if (!typeOn() || !row.company_product_id) return null;
+  return state.lines.filter(function (x) {
+    return x !== row && x.source !== 'van' && !x.pending && x.code !== row.code
+      && Number(x.company_product_id) === Number(row.company_product_id);
+  })[0] || null;
+}
+$('type-open-cam').onclick = function () { typeOpen(); };
+$('type-open-van').onclick = function () { typeOpen(); };
+$('type-go').onclick = function () { typeFind(); };
+$('type-q').onkeydown = function (e) {
+  if (!e || (e.key !== 'Enter' && e.keyCode !== 13)) return;
+  if (e.preventDefault) e.preventDefault();
+  typeFind();
+};
+$('type-cancel').onclick = function () { closeType(true); };
+$('type-list-cancel').onclick = function () { closeType(true); };
+$('type-add').onclick = function () { typeAdd(); };
+$('type-not').onclick = function () {
+  if (!typeShown) return;
+  if (typeFrom === 'field') { typeView('field'); $('type-q').value = typeAns.q; } else typeList(typeFrom === 'similar');
+};
+$('type-back').onclick = function () {
+  if (!typeShown) return;
+  if (!typeSim) { typeView('field'); $('type-q').value = typeAns.q; }
+  else if (typeSimFrom === 'card') typeCardOf(typeAns.r.items[0], 'field');
+  else typeList(false);
+};
+$('type-sim-card').onclick = function () { typeSimFrom = 'card'; typeList(true); };
+$('type-sim-list').onclick = function () { typeSimFrom = 'list'; typeList(true); };
 function rememberedKind() {
   try { return localStorage.getItem(KIND_KEY) === 'ticket' ? 'ticket' : 'project'; }
   catch (e) { return 'project'; }
@@ -1394,6 +1662,7 @@ function apPaintSight() {
 function autoCapture() {
   if (!sighting || sighting.auto) return;
   if (!camOn || !$('s-scan').classList.contains('on')) return;
+  if (typeShown) return;
   if (document.visibilityState !== 'visible') return;
   if (Object.prototype.hasOwnProperty.call(held, sighting.code)) return;
   if (!$('scan-leave-ask').hidden || /class="refusal"/.test($('scan-msg').innerHTML)) return;
@@ -1434,7 +1703,8 @@ function apCapture() {
   else {
     row = { code: code, qty: 1, name: 'Reading…', desc: '', pending: true };
     if (known[code]) applyKnown(row, known[code]);
-    state.lines.push(row);
+    var into = typeMerge(row);
+    if (into) into.qty += 1; else state.lines.push(row);
   }
   render();
   paintSight();
@@ -1473,7 +1743,12 @@ function learn(code, k) {
   if (state.tool === 'ec' && k.company_product_id) ecLook(k.company_product_id, k.name);
   if (state.tool === 'rt' && k.company_product_id) rtLook(k.company_product_id);
   var row = findRow(code);
-  if (row) { applyKnown(row, k); render(); }
+  if (row) {
+    applyKnown(row, k);
+    var into = typeMerge(row);
+    if (into) { into.qty += row.qty; state.lines.splice(state.lines.indexOf(row), 1); }
+    render();
+  }
   if (sighting && sighting.code === code) paintSight();
 }
 function applyKnown(row, k) {
@@ -1577,6 +1852,7 @@ $('scan-done').onclick = function () {
   if (state.tool === 'rt') return rtReview();
   var body = batchBody();
   if (!body.lines.length) return;
+  closeType(false);
   stopCamera();
   $('review-hdr').textContent = 'Review — ' + plabel() + ', '
     + String((state.project || {}).client || '') + toLab();
@@ -1990,6 +2266,7 @@ function ecStartScan(kind) {
   $('scan-hint').style.display = '';
   render();
   show('s-scan');
+  typeLinks();
   startCamera();
 }
 $('ec-job').onclick = function () { ecStartScan('job'); };
@@ -2126,7 +2403,7 @@ function ecPaintReview() {
   });
   $('ec-review-totals').textContent = ecTotals(state.lines);
 }
-$('ec-back').onclick = function () { onLost(); show('s-scan'); startCamera(); };
+$('ec-back').onclick = function () { onLost(); show('s-scan'); typeLinks(); startCamera(); };
 function ecBody() {
   return { project_id: ec.project.project_id, project_number: ec.project.number, project_client: ec.project.client,
     project_name: ec.project.name, kind: ec.kind,
@@ -2409,6 +2686,7 @@ $('rt-scan').onclick = function () {
   say('scan-msg', '');
   $('scan-hint').style.display = '';
   show('s-scan');
+  typeLinks();
   startCamera();
 };
 function rtLook(cpid) {
@@ -2526,7 +2804,7 @@ function rtShowReview(text) {
   $('rt-review-totals').textContent = ecTotals(state.lines);
   show('s-rt-review');
 }
-$('rt-back').onclick = function () { if (rt.sent === rt.batchId) return rt.inflight || goHome(); onLost(); show('s-scan'); startCamera(); };
+$('rt-back').onclick = function () { if (rt.sent === rt.batchId) return rt.inflight || goHome(); onLost(); show('s-scan'); typeLinks(); startCamera(); };
 function rtButtons(again, undo, home) {
   $('rt-again').style.display = again ? '' : 'none';
   $('rt-undo').style.display = $('rt-undo-help').style.display = undo ? '' : 'none';
@@ -2640,11 +2918,14 @@ function rtResume() {
 band();
 renderTools();
 setKind(rememberedKind(), false);
+typeLinks();
 window.__ap = { codeFrom: codeFrom, parseLabel: parseLabel, state: state,
   sight: onSight, lost: onLost, known: function () { return known; }, ec: ec, rt: rt,
   clock: function (fn) { scanClock = fn; }, held: function () { return held; },
   sighting: function () { return sighting; }, REARM_MS: REARM_MS, AUTO_QUIET_MS: AUTO_QUIET_MS,
-  vanOn: vanOn, vanRows: vanRows, vanTap: vanTap, stepRow: stepRow, setRowQty: setRowQty, van: function () { return van; } };
+  vanOn: vanOn, vanRows: vanRows, vanTap: vanTap, stepRow: stepRow, setRowQty: setRowQty, van: function () { return van; },
+  type: function () { return { shown: typeShown, gen: typeGen, busy: typeBusy, memo: typedMemo, back: typedBack, timer: typeTimer }; },
+  cam: function () { return { on: camOn, gen: camGen, stream: !!stream }; }, startCamera: startCamera };
 </script>
 </body>
 </html>

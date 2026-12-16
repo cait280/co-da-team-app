@@ -202,7 +202,7 @@ button.vanrow .name{display:block}button.vanrow .meta{display:block;margin-top:4
       <p class="sight" id="sight"></p>
     </div>
     <button id="capture" disabled>Capture</button>
-    <p class="hint" id="scan-hint">Point the camera at a label.</p>
+    <p class="hint" id="scan-hint">Point the camera at a label. I add it as soon as I can read it.</p>
     </div>
     <div id="scan-msg"></div>
     <ul id="lines"></ul>
@@ -749,6 +749,7 @@ function retireBatch() {
   scanGen++;
   tallyGen++;
   looking = {};
+  scanForget();
   state.busy = false;
   state.undoUntil = 0;
   $('back').disabled = false;
@@ -769,8 +770,10 @@ var SCAN_LEAVE_Q = {
   rt: "Leave without recording these? What you've scanned will be cleared.",
 };
 function scanAsk(on) {
+  var was = !$('scan-leave-ask').hidden;
   $('scan-leave-ask').hidden = !on;
   $('scan-home').style.display = on ? 'none' : '';
+  if (was && !on) autoCapture();
 }
 $('scan-home').onclick = function () {
   if (Date.now() < homeQuietUntil) return;
@@ -855,6 +858,7 @@ function api(action, body) {
 function signOut() {
   state.token = null; state.name = null; state.role = '';
   state.canReturn = false;
+  stopCamera();
   retireBatch();
   band();
   show('s-pin');
@@ -1234,11 +1238,21 @@ $('admin-home').onclick = goHome;
 
 var stream = null, raf = 0;
 var sighting = null;
+var REARM_MS = 2000;
+var AUTO_QUIET_MS = 900;
+var quietUntil = 0, quietTimer = 0, autoTaking = false;
+var held = {};
+var counted = {};
+var camOn = false;
+var scanClock = function () { return Date.now(); };
 var known = {}, looking = {};
 var misses = 0, MISS_FRAMES = 8;
 var camGen = 0;
 function startCamera() {
   if (stream) return;
+  var now = scanClock();
+  for (var c in held) held[c] = now;
+  camOn = true;
   var g = camGen;
   navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } })
     .then(function (s) {
@@ -1262,10 +1276,18 @@ function startCamera() {
 }
 function stopCamera() {
   camGen++;
+  camOn = false;
   if (raf) cancelAnimationFrame(raf);
   raf = 0;
   if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+  if (sighting) onLost();
 }
+if (typeof document.addEventListener === 'function') document.addEventListener('visibilitychange', function () {
+  if (document.visibilityState !== 'visible') return;
+  var now = scanClock();
+  for (var c in held) held[c] = now;
+  autoCapture();
+});
 var canvas = document.createElement('canvas');
 function tick() {
   var v = $('view');
@@ -1307,8 +1329,12 @@ function parseLabel(html) {
 function buzz() { try { if (navigator.vibrate) navigator.vibrate(40); } catch (e) {} }
 
 function onSight(code) {
+  var now = scanClock();
+  var keep = Boolean(sighting && sighting.code === code && Object.prototype.hasOwnProperty.call(held, code));
+  for (var c in held) if (now - held[c] >= REARM_MS) delete held[c];
+  if (keep || Object.prototype.hasOwnProperty.call(held, code)) held[code] = now;
   if (sighting && sighting.code === code) return;
-  sighting = { code: code, captured: false };
+  sighting = { code: code, captured: false, refused: false, auto: false };
   paintSight();
   look(code);
   var k = known[code];
@@ -1321,24 +1347,86 @@ function onLost() {
   paintSight();
 }
 function paintSight() {
-  if (state.tool === 'ec') return ecPaintSight();
-  if (state.tool === 'rt') return ecPaintSight();
+  if (state.tool === 'ec' || state.tool === 'rt') ecPaintSight();
+  else apPaintSight();
+  autoCapture();
+}
+var CAPTURED_SIGHT = 'Captured. Tap Add one more to count another.';
+var ALREADY_SIGHT = { ap: 'Already added. Tap Add one more for another.',
+  ec: 'Already counted. Tap Add one more for another.', rt: 'Already counted. Tap Add one more for another.' };
+function alreadyCounted() {
+  return Boolean(sighting && !sighting.captured && !sighting.refused
+    && Object.prototype.hasOwnProperty.call(held, sighting.code) && counted[sighting.code]);
+}
+function capLabel(cap) { cap.textContent = sighting && (sighting.captured || alreadyCounted()) ? 'Add one more' : 'Capture'; }
+function scanQuiet() { return scanClock() < quietUntil; }
+function quietStart() {
+  quietUntil = scanClock() + AUTO_QUIET_MS;
+  if (quietTimer) clearTimeout(quietTimer);
+  quietTimer = setTimeout(quietEnd, AUTO_QUIET_MS);
+}
+function quietEnd() {
+  quietTimer = 0;
+  var left = quietUntil - scanClock();
+  if (left > 0) { quietTimer = setTimeout(quietEnd, left); return; }
+  quietUntil = 0;
+  paintSight();
+}
+function scanForget() {
+  held = {};
+  counted = {};
+  quietUntil = 0;
+  if (quietTimer) clearTimeout(quietTimer);
+  quietTimer = 0;
+}
+function apPaintSight() {
   var cap = $('capture');
+  capLabel(cap);
   $('view').classList[sighting ? 'add' : 'remove']('seen');
   if (!sighting) { $('sight').textContent = ''; cap.disabled = true; return; }
   var k = known[sighting.code];
-  cap.disabled = sighting.captured;
-  $('sight').textContent = sighting.captured ? 'Captured. Move to the next label.'
+  cap.disabled = scanQuiet();
+  $('sight').textContent = sighting.captured ? CAPTURED_SIGHT
+    : alreadyCounted() ? ALREADY_SIGHT.ap
     : k ? (k.unknown ? "I don't recognize this one." : k.name)
     : 'Label found';
 }
-$('capture').onclick = function () {
-  scanAsk(false);
+function autoCapture() {
+  if (!sighting || sighting.auto) return;
+  if (!camOn || !$('s-scan').classList.contains('on')) return;
+  if (document.visibilityState !== 'visible') return;
+  if (Object.prototype.hasOwnProperty.call(held, sighting.code)) return;
+  if (!$('scan-leave-ask').hidden || /class="refusal"/.test($('scan-msg').innerHTML)) return;
+  var k = known[sighting.code];
+  if (!k || k.unknown) return;
+  if (state.tool === 'ec' && !ec.facts[k.company_product_id]) return;
+  if (state.tool === 'rt' && !rt.facts[k.company_product_id]) return;
+  sighting.auto = true;
+  autoTaking = true;
+  try { takeSighting(); } finally { autoTaking = false; }
+}
+function tookSighting(refused) {
+  sighting.auto = true;
+  sighting[refused ? 'refused' : 'captured'] = true;
+  held[sighting.code] = scanClock();
+  counted[sighting.code] = !refused;
+  if (refused) $('capture').disabled = true;
+  if (!refused && autoTaking) quietStart();
+}
+function takeSighting() {
   if (state.tool === 'ec') return ecCapture();
   if (state.tool === 'rt') return rtCapture();
-  if (!sighting || sighting.captured) return;
+  return apCapture();
+}
+$('capture').onclick = function () {
+  if (scanQuiet()) return;
+  takeSighting();
+  scanAsk(false);
+};
+function apCapture() {
+  if (!sighting) return;
   var code = sighting.code;
-  sighting.captured = true;
+  tookSighting(false);
   buzz();
   $('scan-hint').style.display = 'none';
   var row = findRow(code);
@@ -1351,7 +1439,7 @@ $('capture').onclick = function () {
   render();
   paintSight();
   look(code);
-};
+}
 function look(code) {
   if (looking[code]) return;
   if (known[code] && !known[code].labelFailed) return;
@@ -1929,18 +2017,20 @@ function ecOneMore(f) {
 }
 function ecPaintSight() {
   var cap = $('capture');
+  capLabel(cap);
   $('view').classList[sighting ? 'add' : 'remove']('seen');
   if (!sighting) { $('sight').textContent = ''; cap.disabled = true; return; }
   var k = known[sighting.code];
   var f = k && k.company_product_id ? ec.facts[k.company_product_id] : null;
-  cap.disabled = sighting.captured || !k || (k.company_product_id && !f);
-  $('sight').textContent = sighting.captured ? 'Captured. Move to the next label.'
+  cap.disabled = Boolean(sighting.refused || !k || (k.company_product_id && !f) || scanQuiet());
+  $('sight').textContent = sighting.captured && !sighting.refused ? CAPTURED_SIGHT
+    : alreadyCounted() ? ALREADY_SIGHT[state.tool]
     : !k ? 'Label found'
     : k.unknown ? (k.labelFailed ? "Couldn't read that label — try scanning it again." : "I don't recognize this label.")
     : k.name;
 }
 function ecCapture() {
-  if (!sighting || sighting.captured) return;
+  if (!sighting || sighting.refused) return;
   var k = known[sighting.code];
   if (!k) return;
   if (k.labelFailed) {
@@ -1948,13 +2038,13 @@ function ecCapture() {
     readMsgCode = sighting.code;
     return look(sighting.code);
   }
-  sighting.captured = true;
-  if (k.unknown) return ecShowRefusal(ecUnknownRefusal());
+  if (k.unknown) { tookSighting(true); return ecShowRefusal(ecUnknownRefusal()); }
   var f = ec.facts[k.company_product_id];
-  if (!f) { sighting.captured = false; return; }
-  if (f.refusal) return ecShowRefusal(f.refusal);
+  if (!f) return;
+  if (f.refusal) { tookSighting(true); return ecShowRefusal(f.refusal); }
   var over = ecOneMore(f);
-  if (over) return ecShowRefusal(over);
+  if (over) { tookSighting(true); return ecShowRefusal(over); }
+  tookSighting(false);
   buzz();
   $('scan-hint').style.display = 'none';
   say('scan-msg', '');
@@ -2364,15 +2454,15 @@ function rtLeft(row) {
   return v ? Math.max(0, v.room - rtBatch(row.company_product_id)) : 0;
 }
 function rtCapture() {
-  var k = sighting && !sighting.captured && known[sighting.code];
+  var k = sighting && !sighting.refused && known[sighting.code];
   if (!k) return;
   if (k.labelFailed) return ecCapture();
-  sighting.captured = true;
-  if (k.unknown) return ecShowRefusal(rtScanRefusal('unknown', '', rtP()));
+  if (k.unknown) { tookSighting(true); return ecShowRefusal(rtScanRefusal('unknown', '', rtP())); }
   var f = rt.facts[k.company_product_id];
-  if (!f) { sighting.captured = false; return; }
+  if (!f) return;
   var no = rtOneMore(k.company_product_id);
-  if (no) return ecShowRefusal(no);
+  if (no) { tookSighting(true); return ecShowRefusal(no); }
+  tookSighting(false);
   buzz();
   $('scan-hint').style.display = 'none';
   say('scan-msg', '');
@@ -2552,6 +2642,8 @@ renderTools();
 setKind(rememberedKind(), false);
 window.__ap = { codeFrom: codeFrom, parseLabel: parseLabel, state: state,
   sight: onSight, lost: onLost, known: function () { return known; }, ec: ec, rt: rt,
+  clock: function (fn) { scanClock = fn; }, held: function () { return held; },
+  sighting: function () { return sighting; }, REARM_MS: REARM_MS, AUTO_QUIET_MS: AUTO_QUIET_MS,
   vanOn: vanOn, vanRows: vanRows, vanTap: vanTap, stepRow: stepRow, setRowQty: setRowQty, van: function () { return van; } };
 </script>
 </body>

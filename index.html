@@ -360,6 +360,11 @@ button.linky.typelink{display:block;width:100%;margin:14px 0 0;padding:0;min-hei
     <div id="rt-review-msg"></div>
     <ul id="rt-review"></ul>
     <p class="totals" id="rt-review-totals"></p>
+    <label id="rt-dest-hdr">Where is it going?</label>
+    <div class="seg">
+      <button id="rt-dest-stock" class="ghost">Back to Stock</button>
+      <button id="rt-dest-staging" class="ghost">Back to Staging</button>
+    </div>
     <button id="rt-confirm">Confirm return</button>
     <button id="rt-back" class="ghost">Back</button>
   </section>
@@ -2526,9 +2531,9 @@ $('ec-undo-yes').onclick = function () {
 };
 
 var RT_API = 'https://co-da.app.n8n.cloud/webhook/returns-v7k3qd/api';
-var RT_ALLOW_UNSIGNED = false;
 var RT_COL = { date: 10, qty: 11, person: 12 };
 var RT_FIRST_ROW = 5;
+var RT_UNLISTED_MAX = 99;
 var RT_BATCH_RE = /^rt-[A-Za-z0-9-]{6,60}$/;
 function rtS(v) { return String(v == null ? '' : v); }
 function rtClean(v) { return rtS(v).replace(/\s+/g, ' ').trim(); }
@@ -2540,8 +2545,10 @@ function rtClass(key) { var m = /^([a-z]):/.exec(rtS(key)); return m ? m[1] : ''
 function rtMatches(r, p) {
   var key = rtS(r && r.key), base = rtClass(key) === 'o' ? key.slice(2) : key, cls = rtClass(base);
   var pid = p && p.product_id ? rtS(p.product_id) : '';
+  var cpid = p && p.company_product_id ? rtS(p.company_product_id) : '';
   var name = rtName(p).toLowerCase();
   if (cls === 'p') return pid !== '' && base === 'p:' + pid;
+  if (cls === 'r') return rtClass(key) === 'r' && cpid !== '' && key === 'r:' + cpid;
   if (cls === 'c' || cls === 'm' || cls === 'x' || cls === 'a') return name !== '' && rtClean(r.cells[0]).toLowerCase() === name;
   return false;
 }
@@ -2557,30 +2564,45 @@ function rtRowFacts(r) {
   var qty = rtNum(rtCell(c, 1)), cap = ecCeil(qty);
   var lab = rtNum(rtCell(c, 4)), job = rtNum(rtCell(c, 7)), out = lab + job;
   var t = rtTriple(c);
-  var limit = out > 0 ? out : (RT_ALLOW_UNSIGNED ? cap : 0);
-  var damaged = t.state === 'hand' || t.returned > limit || t.returned > cap;
-  var cleared = !(qty > 0);
-  var room = damaged || cleared ? 0 : Math.max(0, Math.min(limit, cap) - t.returned);
-  return { row: r.row, key: r.key, item: rtClean(c[0]), qty: qty, lab: lab, job: job, out: out, limit: limit,
+  var unlisted = rtClass(r.key) === 'r';
+  var damaged, cleared, room, net;
+  if (unlisted) {
+    damaged = t.state === 'hand' || t.returned > qty || !(qty > 0) || Math.floor(qty) !== qty;
+    cleared = false;
+    net = 0;
+    room = damaged ? 0 : Math.max(0, RT_UNLISTED_MAX - qty);
+  } else {
+    damaged = t.state === 'hand' || t.returned > out || t.returned > cap;
+    cleared = !(qty > 0);
+    net = Math.max(0, out - t.returned);
+    room = damaged || cleared ? 0 : Math.max(0, cap - t.returned);
+  }
+  return { row: r.row, key: r.key, item: rtClean(c[0]), qty: qty, lab: lab, job: job, out: out, cap: cap,
     returned: t.returned, triple: t.state, k: t.k, l: t.l, m: t.m, damaged: damaged, cleared: cleared,
-    unsigned: out <= 0, room: room };
+    unlisted: unlisted, net: net, room: room };
 }
 function rtVerdict(sheet, product) {
-  var hits = [], tracked = [], facts = [], live = [], i, room = 0, returned = 0, soft = false;
+  var hits = [], listHits = [], unl = [], tracked = [], facts = [], live = [], i, room = 0, returned = 0, net = 0, code = 'ok';
   for (i = 0; i < sheet.rows.length; i++) if (rtMatches(sheet.rows[i], product)) hits.push(sheet.rows[i]);
-  for (i = 0; i < hits.length; i++) if (rtClass(hits[i].key) !== 'o') tracked.push(hits[i]);
-  var out = function (code) { return { code: code, rows: facts, room: room, returned: returned, soft: soft }; };
-  if (!hits.length) return out('not_on_sheet');
-  if (!tracked.length) return out('ofe');
+  for (i = 0; i < hits.length; i++) (rtClass(hits[i].key) === 'r' ? unl : listHits).push(hits[i]);
+  var out = function (c) { return { code: c, rows: facts, room: room, returned: returned, net: net }; };
+  if (!listHits.length && !unl.length) return out('not_on_sheet');
+  if (listHits.length) {
+    for (i = 0; i < listHits.length; i++) if (rtClass(listHits[i].key) !== 'o') tracked.push(listHits[i]);
+    if (!tracked.length) return out('ofe');
+  } else {
+    tracked = unl;
+    code = 'unlisted';
+  }
   for (i = 0; i < tracked.length; i++) if ((sheet.counts[tracked[i].key] || 0) > 1) return out('dup_key');
   for (i = 0; i < tracked.length; i++) facts.push(rtRowFacts(tracked[i]));
   for (i = 0; i < facts.length; i++) returned += facts[i].returned;
   for (i = 0; i < facts.length; i++) if (facts[i].damaged) return out('hand');
   for (i = 0; i < facts.length; i++) if (!facts[i].cleared) live.push(facts[i]);
   if (!live.length) return out('cleared');
-  for (i = 0; i < live.length; i++) { room += live[i].room; if (live[i].unsigned && live[i].room > 0) soft = true; }
-  if (room <= 0) return out(returned > 0 ? 'all_returned' : 'unsigned');
-  return out('ok');
+  for (i = 0; i < live.length; i++) { room += live[i].room; net += live[i].net; }
+  if (room <= 0) return out('all_returned');
+  return out(code);
 }
 function rtSheetFromTable(table) {
   var rows = [], counts = {}, i;
@@ -2595,23 +2617,22 @@ function rtSheetFromTable(table) {
 var RT_TITLE = 'Returns';
 var RT_FORBIDDEN_TEXT = "Returns aren't available for your sign-in.";
 var RT_SOFT_UNSIGNED = 'Not signed out through the app.';
+var RT_MORE_LINE = 'If more came back, ask the inventory manager.';
 function rtScanRefusal(code, name, P, n, b) {
   var sheet = ' on ' + P + "'s sheet";
-  if (code === 'not_on_sheet') return ecRefusal(code, '', name, " isn't on " + P + "'s sheet.", ["I can't record a return for it."]);
   if (code === 'ofe') return ecRefusal(code, '', name, " belongs to the client and isn't tracked on the sheet.", ["There's nothing to record."]);
   if (code === 'cleared') return ecRefusal(code, '', name, ' has no quantity' + sheet + '.', ["I can't record a return for it."]);
-  if (code === 'dup_key') return ecRefusal(code, '', name, ' appears twice under one entry' + sheet + '.', ["I can't tell which to use. Tell Andrew."]);
+  if (code === 'dup_key') return ecRefusal(code, '', name, ' appears twice under one entry' + sheet + '.', ["I can't tell which to use. Tell Andrew Catron."]);
   if (code === 'hand') return ecRefusal(code, 'The Return cells for ', name, sheet + " don't look like something I wrote.",
-    ["I've left them alone, so I can't record this one. Tell Andrew."]);
+    ["I've left them alone, so I can't record this one. Tell Andrew Catron."]);
   if (code === 'all_returned') {
     var t = n + (b || 0), lead = t === 2 ? 'Both of ' : 'All ' + t + ' of ', is = function (k) { return k + (k === 1 ? ' is' : ' are'); };
     var where = !b ? 'already marked returned' + sheet : !n ? 'already in your list'
       : 'accounted for: ' + is(n) + ' marked returned' + sheet + ' and ' + is(b) + ' in your list';
-    if (t === 1) return ecRefusal(code, '', name, ' is ' + where + '.', []);
-    return ecRefusal(code, lead, name, ' are ' + where + '.', ["I can't add another."]);
+    if (t === 1) return ecRefusal(code, '', name, ' is ' + where + '.', [RT_MORE_LINE]);
+    return ecRefusal(code, lead, name, ' are ' + where + '.', ["I can't add another.", RT_MORE_LINE]);
   }
-  if (code === 'unsigned') return ecRefusal(code, '', name, " hasn't been signed out on " + P + '.', ["There's nothing to return."]);
-  if (code === 'unknown') return ecRefusal(code, "I don't recognize this label.", '', '', ["Try scanning it again. If it still won't read, tell Andrew."]);
+  if (code === 'unknown') return ecRefusal(code, "I don't recognize this label.", '', '', ["Try scanning it again. If it still won't read, ask the inventory manager."]);
   if (code === 'unreadable') return ecRefusal(code, "Couldn't read that label — try scanning it again.", '', '', []);
   return ecRefusal('unreachable', "I can't check that label against " + P + ' right now. Try again in a minute.', '', '', []);
 }
@@ -2623,7 +2644,7 @@ var RT_CONFIRM_NET = "I couldn't reach the system, so I can't tell whether this 
 var RT_PENDING = 'rt.pending', RT_UNDO_WAIT = 100000;
 var rt = {
   reset: function () { rt.project = null; rt.rows = []; rt.sheet = null;
-    rt.batchId = null; rt.inflight = false; rt.done = null; rt.undoing = null; rt.unsure = false; rt.refusals = {}; rtKeep(null); },
+    rt.batchId = null; rt.dest = null; rt.inflight = false; rt.done = null; rt.undoing = null; rt.unsure = false; rt.refusals = {}; rtKeep(null); },
 };
 function rtFacts(f) { rt.facts = ec.facts = f; rt.checking = {}; rt.down = {}; }
 function rtKeep(p) {
@@ -2643,9 +2664,8 @@ function rtApi(action, body) {
 }
 var rtP = function () { return rt.project ? rt.project.label : ''; };
 var rtWhere = function () { return rt.project ? rt.project.label + (rt.project.client ? ', ' + rt.project.client : '') : ''; };
-function rtLoad(project, rows, unsigned) {
+function rtLoad(project, rows) {
   rt.project = project;
-  RT_ALLOW_UNSIGNED = unsigned === true;
   rt.rows = rows || [];
   rt.sheet = rtSheetFromTable(rt.rows);
 }
@@ -2671,7 +2691,7 @@ once('rt-proj-go', function (free) {
   rtApi('rt.project', { number: number }).catch(function () { return null; }).then(function (r) {
     if (g !== scanGen) return;
     if (!r || !r.ok || !r.project) return say('rt-proj-msg', r && r.error === 'forbidden' ? RT_FORBIDDEN_TEXT : r && r.text || jb, 'bad');
-    rtLoad(r.project, r.rows, r.allow_unsigned);
+    rtLoad(r.project, r.rows);
     rtFacts({});
     $('rt-proj-label').innerHTML = '<b>' + esc(rtWhere()) + '</b>';
     $('rt-proj-name').textContent = r.project.name || '';
@@ -2719,17 +2739,27 @@ function rtVerdictOf(cpid) {
   var f = rt.facts[cpid] || {};
   return f.product ? rtVerdict(rt.sheet, f.product) : null;
 }
+function rtOff(v) { return !!v && (v.code === 'not_on_sheet' || v.code === 'unlisted'); }
+function rtRoom(v) { return v.code === 'not_on_sheet' ? RT_UNLISTED_MAX : v.room; }
 function rtOneMore(cpid) {
   var f = rt.facts[cpid] || {}, v = rtVerdictOf(cpid), b = rtBatch(cpid);
   if (!v) return f.refusal || rtScanRefusal('', '', rtP());
-  if (v.code === 'ok' && v.room > b) return null;
-  var name = f.product.item || rtName(f.product);
-  if (v.code === 'ok' || v.code === 'all_returned') return rtScanRefusal('all_returned', name, rtP(), v.returned, b);
+  var fits = v.code === 'ok' || rtOff(v);
+  if (fits && rtRoom(v) > b) return null;
+  var name = f.product.item || rtName(f.product), held = rtHeld(v);
+  if (held) return ecRefusal('all_returned', '', name, ' already has ' + held + ' on ' + rtP() + "'s sheet" + (b ? ' and ' + b + ' in your list' : '')
+    + ', which is the most I can add.', [RT_MORE_LINE]);
+  if (fits || v.code === 'all_returned') return rtScanRefusal('all_returned', name, rtP(), v.returned, b);
   return rtScanRefusal(v.code, name, rtP());
+}
+function rtHeld(v) {
+  var r = v.rows || [];
+  if ((v.code !== 'unlisted' && v.code !== 'all_returned') || !r.length || !r.every(function (x) { return x.unlisted; })) return 0;
+  return r.reduce(function (t, x) { return t + x.qty; }, 0);
 }
 function rtLeft(row) {
   var v = rtVerdictOf(row.company_product_id);
-  return v ? Math.max(0, v.room - rtBatch(row.company_product_id)) : 0;
+  return v ? Math.max(0, rtRoom(v) - rtBatch(row.company_product_id)) : 0;
 }
 function rtCapture() {
   var k = sighting && !sighting.refused && known[sighting.code];
@@ -2738,18 +2768,39 @@ function rtCapture() {
   if (k.unknown) { tookSighting(true); return ecShowRefusal(rtScanRefusal('unknown', '', rtP())); }
   var f = rt.facts[k.company_product_id];
   if (!f) return;
-  var no = rtOneMore(k.company_product_id);
+  var cpid = k.company_product_id, no = rtOneMore(cpid);
   if (no) { tookSighting(true); return ecShowRefusal(no); }
+  var name = f.product.item || k.name, desc = f.product.desc || k.desc || '';
+  if (rtOff(rtVerdictOf(cpid)) && !(rtLine(cpid) || {}).unlisted) { tookSighting(true); return rtWarn(cpid, name, desc, sighting.code); }
   tookSighting(false);
+  rtAdd(cpid, name, desc, false);
+}
+function rtLine(cpid) { return state.lines.filter(function (r) { return r.company_product_id === cpid; })[0]; }
+function rtAdd(cpid, name, desc, mark) {
   buzz();
   $('scan-hint').style.display = 'none';
   say('scan-msg', '');
-  var row = state.lines.filter(function (r) { return r.company_product_id === k.company_product_id; })[0];
+  var row = rtLine(cpid);
   if (row) row.qty += 1;
-  else state.lines.push({ company_product_id: k.company_product_id,
-    name: f.product.item || k.name, desc: f.product.desc || k.desc || '', qty: 1 });
+  else state.lines.push(row = { company_product_id: cpid, name: name, desc: desc, qty: 1 });
+  if (mark) row.unlisted = true;
   render();
   paintSight();
+}
+function rtWarn(cpid, name, desc, code) {
+  var box = $('scan-msg');
+  readMsgCode = null;
+  box.innerHTML = '<div class="refusal">' + ecRefusalHtml(ecRefusal('', '', name, " isn't on " + rtP() + "'s list.",
+    ['Check the project number first.', "If it's right, I'll add it at the bottom of the sheet. Return it anyway?"]))
+    + '<button id="rt-warn-yes">Return it anyway</button><button id="rt-warn-no" class="ghost">Leave it</button></div>';
+  $('sight').textContent = '';
+  $('rt-warn-no').onclick = function () { box.innerHTML = ''; homeQuiet(); paintSight(); };
+  $('rt-warn-yes').onclick = function () {
+    box.innerHTML = '';
+    homeQuiet();
+    if (sighting && sighting.code === code) { sighting.refused = false; sighting.captured = true; counted[code] = true; }
+    rtAdd(cpid, name, desc, true);
+  };
 }
 function rtHead(row) { return '<div class="name">' + esc(row.name) + '</div>' + (row.desc ? '<div class="desc">' + esc(row.desc) + '</div>' : ''); }
 function rtRender() {
@@ -2757,8 +2808,8 @@ function rtRender() {
   ul.innerHTML = '';
   state.lines.forEach(function (row, idx) {
     var li = document.createElement('li'), left = rtLeft(row), v = rtVerdictOf(row.company_product_id) || {};
-    li.innerHTML = rtHead(row) + '<div class="meta">Now ' + row.qty + ' · ' + (left > 0 ? left + ' left after this' : 'all returned after this') + '</div>'
-      + (v.soft ? '<div class="meta">' + esc(RT_SOFT_UNSIGNED) + '</div>' : '')
+    li.innerHTML = rtHead(row) + '<div class="meta">Now ' + row.qty + ' · ' + (row.unlisted ? 'Not on the list.' : left > 0 ? left + ' left after this' : 'all returned after this') + '</div>'
+      + (!row.unlisted && row.qty > v.net ? '<div class="meta">' + esc(RT_SOFT_UNSIGNED) + '</div>' : '')
       + '<div class="qty"><button class="minus" aria-label="one fewer">−</button>'
       + '<input class="n" type="tel" inputmode="numeric" value="' + row.qty + '">'
       + '<button class="plus" aria-label="one more">+</button><button class="rm" aria-label="remove">✕</button></div>';
@@ -2789,21 +2840,30 @@ function rtShowReview(text) {
   if (!rt.batchId) rt.batchId = rtMint();
   $('rt-back').textContent = rt.sent === rt.batchId ? 'Home' : 'Back';
   $('rt-review-hdr').textContent = 'Review — ' + RT_TITLE + ' — ' + rtWhere();
-  $('rt-confirm').disabled = rt.inflight;
+  rtDest();
   say('rt-review-msg', text, 'bad');
   var ul = $('rt-review');
   ul.innerHTML = '';
   state.lines.forEach(function (row) {
     var v = rtVerdictOf(row.company_product_id) || { room: 0, returned: 0 }, li = document.createElement('li');
     var r = rt.refusals[row.company_product_id];
-    li.innerHTML = rtHead(row) + '<div class="meta">Returning ' + row.qty + ' of ' + (v.room + v.returned) + (row.qty === v.room ? ' · all returned after this' : '') + '</div>'
-      + (v.returned > 0 ? '<div class="meta">' + v.returned + ' already returned</div>' : '')
+    li.innerHTML = rtHead(row) + '<div class="meta">Returning ' + row.qty + (row.unlisted ? ' · not on the list'
+      : ' of ' + (v.room + v.returned) + (row.qty === v.room ? ' · all returned after this' : '')) + '</div>'
+      + (v.returned > 0 && !row.unlisted ? '<div class="meta">' + v.returned + ' already returned</div>' : '')
       + (r ? '<div class="flag">' + r + '</div>' : '');
     ul.appendChild(li);
   });
   $('rt-review-totals').textContent = ecTotals(state.lines);
   show('s-rt-review');
 }
+function rtDest() {
+  $('rt-dest-stock').className = rt.dest === 'stock' ? '' : 'ghost';
+  $('rt-dest-staging').className = rt.dest === 'staging' ? '' : 'ghost';
+  $('rt-confirm').disabled = rt.inflight || (!rt.dest && rt.sent !== rt.batchId);
+}
+function rtPick(d) { if (!rt.inflight && rt.sent !== rt.batchId) { rt.dest = d; rtDest(); } }
+$('rt-dest-stock').onclick = function () { rtPick('stock'); };
+$('rt-dest-staging').onclick = function () { rtPick('staging'); };
 $('rt-back').onclick = function () { if (rt.sent === rt.batchId) return rt.inflight || goHome(); onLost(); show('s-scan'); typeLinks(); startCamera(); };
 function rtButtons(again, undo, home) {
   $('rt-again').style.display = again ? '' : 'none';
@@ -2819,16 +2879,17 @@ function rtConfirm() {
   $('rt-confirm').disabled = true;
   rt.refusals = {};
   var g = scanGen;
-  rtKeep({ id: rt.batchId, who: sha256(state.name), project: rt.project, allow_unsigned: RT_ALLOW_UNSIGNED, facts: rt.facts, lines: state.lines,
+  rtKeep({ id: rt.batchId, who: sha256(state.name), project: rt.project, dest: rt.dest, facts: rt.facts, lines: state.lines,
     rows: rt.rows.map(function (r) { return Object.assign({}, r, typeof r.m === 'string' && rtClean(r.m) ? { m: '-' } : {}); }) });
   $('rt-progress').textContent = 'Recording on ' + rtP() + '…';
   $('rt-result').innerHTML = '';
   say('rt-result-msg', '');
   rtButtons(false, false, false);
   show('s-rt-result');
-  rtApi('rt.confirm', { batch_id: rt.batchId, project_id: rt.project.project_id, project_number: rt.project.number,
+  rtApi('rt.confirm', Object.assign({ batch_id: rt.batchId, project_id: rt.project.project_id, project_number: rt.project.number,
     project_client: rt.project.client,
-    lines: state.lines.map(function (r) { return { company_product_id: r.company_product_id, units: r.qty }; }) })
+    lines: state.lines.map(function (r) { return Object.assign({ company_product_id: r.company_product_id, units: r.qty }, r.unlisted === true ? { unlisted: true } : {}); }) },
+    rt.dest ? { destination: rt.dest } : {}))
     .then(function (r) { if (g === scanGen) { rt.inflight = false; rtAnswer(r || {}); } },
       function () { if (g === scanGen) { rt.inflight = false; rtShowReview(RT_CONFIRM_NET); } });
 }
@@ -2837,12 +2898,13 @@ function rtAnswer(r) {
   var st = r.state, sf = /rollback_f/.test(r.code), fb = r.error === 'forbidden';
   if (st || sf || fb) rtKeep(null);
   if (sf) {
-    rt.batchId = null; state.lines = [];
+    rt.batchId = rt.dest = null; state.lines = [];
     $('rt-progress').textContent = '';
     say('rt-result-msg', r.text, 'bad');
     return rtButtons(false, false, true);
   }
-  if (st && st !== 'busy') rt.batchId = null;
+  if (st === 'pick') rt.sent = rt.dest = null;
+  else if (st && st !== 'busy') rt.batchId = rt.dest = null;
   if (r.ok && st === 'done') return rtDone(r);
   (r.refusals || []).forEach(function (x) { if (x.refusal) rt.refusals[x.company_product_id] = ecRefusalHtml(x.refusal); });
   rtShowReview(st === 'refused' ? r.lead : fb ? RT_FORBIDDEN_TEXT : st ? r.text : RT_CONFIRM_NET);
@@ -2906,10 +2968,11 @@ function rtResume() {
   retireBatch();
   state.tool = 'rt';
   rt.reset();
-  rtLoad(p.project, p.rows, p.allow_unsigned);
+  rtLoad(p.project, p.rows);
   rtFacts(p.facts || {});
   state.lines = p.lines;
   rt.batchId = String(p.id);
+  rt.dest = p.dest || null;
   band(RT_TITLE);
   rtDraw();
   rtConfirm();
